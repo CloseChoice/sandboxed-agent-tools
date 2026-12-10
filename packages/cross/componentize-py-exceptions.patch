@@ -1,0 +1,10 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -818,6 +818,7 @@
+         let mut config = Config::new();
+         config.wasm_component_model(true);
+         config.wasm_component_model_async(true);
++        config.wasm_exceptions(true);
+ 
+         let engine = Engine::new(&config)?;
+ 

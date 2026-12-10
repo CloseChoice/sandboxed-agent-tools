@@ -18,9 +18,10 @@ CPYTHON_SHA256 = "8d42591ce8bed8a873ff7165fea6dfa46309ca32bd5cd8d5fc1b639d59c49a
 TAG = "cp314-cp314-wasm32_wasi"
 
 
-def cross_file(work, sdk, env):
-    archive = work / "cpython.tar.gz"
-    urllib.request.urlretrieve(f"https://codeload.github.com/dicej/cpython/tar.gz/{CPYTHON}", archive)
+def cross_file(work, sdk, env, archive=None):
+    if archive is None:
+        archive = work / "cpython.tar.gz"
+        urllib.request.urlretrieve(f"https://codeload.github.com/dicej/cpython/tar.gz/{CPYTHON}", archive)
     with archive.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != CPYTHON_SHA256:
             raise ValueError("unexpected CPython source digest")
@@ -91,7 +92,7 @@ def numpy_headers(catalog, version, work):
     return headers
 
 
-def installed_wheel(source, tree, work):
+def installed_wheel(source, tree, work, extra_paths=()):
     metadata = (source / "PKG-INFO").read_bytes()
     info = BytesParser().parsebytes(metadata)
     stem = f"{info['Name']}-{info['Version']}"
@@ -105,7 +106,7 @@ def installed_wheel(source, tree, work):
             if data.read(8) != b"\0asm\x01\0\0\0" or not so.name.endswith(".cpython-314-wasm32-wasi.so"):
                 raise ValueError(f"unexpected native extension: {so}")
     with WheelFile(outfile, "w") as wheel:
-        for file in sorted(tree.rglob("*")):
+        for file in sorted([*tree.rglob("*"), *extra_paths]):
             if file.is_file() and "__pycache__" not in file.parts:
                 wheel.write(file, file.relative_to(tree.parent).as_posix())
         wheel.writestr(dist + "/METADATA", metadata)
