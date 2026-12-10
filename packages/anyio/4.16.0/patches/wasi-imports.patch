@@ -1,0 +1,68 @@
+--- a/anyio/_core/_sockets.py
++++ b/anyio/_core/_sockets.py
+@@ -3,7 +3,7 @@
+ import errno
+ import os
+ import socket
+-import ssl
++from anyio import _wasi_ssl as ssl
+ import stat
+ import sys
+ from collections.abc import Awaitable
+--- a/anyio/streams/tls.py
++++ b/anyio/streams/tls.py
+@@ -9,12 +9,11 @@
+ 
+ import logging
+ import re
+-import ssl
++from anyio import _wasi_ssl as ssl
+ import sys
+ from collections.abc import Callable, Mapping
+ from dataclasses import dataclass, field
+ from functools import wraps
+-from ssl import SSLContext
+ from typing import Any, TypeAlias, TypeVar
+ 
+ from .. import (
+@@ -424,7 +423,7 @@
+         standard_compatible: bool = True,
+     ) -> None:
+         self.connectable = connectable
+-        self.ssl_context: SSLContext = ssl_context or ssl.create_default_context(
++        self.ssl_context: ssl.SSLContext = ssl_context or ssl.create_default_context(
+             ssl.Purpose.SERVER_AUTH
+         )
+         if not isinstance(self.ssl_context, ssl.SSLContext):
+--- a/anyio/to_interpreter.py
++++ b/anyio/to_interpreter.py
+@@ -22,7 +22,7 @@
+ else:
+     from typing_extensions import TypeVarTuple, Unpack
+ 
+-if sys.version_info >= (3, 14):
++if sys.platform != "wasi" and sys.version_info >= (3, 14):
+     from concurrent.interpreters import ExecutionFailed, create
+ 
+     def _interp_call(
+@@ -58,7 +58,7 @@
+                 raise res
+ 
+             return res
+-elif sys.version_info >= (3, 13):
++elif sys.platform != "wasi" and sys.version_info >= (3, 13):
+     import _interpqueues
+     import _interpreters
+ 
+--- /dev/null
++++ b/anyio/_wasi_ssl.py
+@@ -0,0 +1,9 @@
++"""Import the guest TLS implementation only when a raw TLS API is used."""
++
++from importlib import import_module
++
++
++def __getattr__(name):
++    if name.startswith("__"):
++        raise AttributeError(name)
++    return getattr(import_module("ssl"), name)

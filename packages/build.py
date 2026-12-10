@@ -39,12 +39,37 @@ def build(recipe_path, source=None):
             wheel = build_wheel(recipe_path.resolve(), recipe, source, work)
             content = wheel.read_bytes()
         elif kind == "wheel":
-            content = source.read_bytes()
+            content = patch_wheel(recipe_path, recipe, source, work) if "patch" in recipe else source.read_bytes()
         elif kind == "install-tree":
             content = tree_wheel(recipe_path, recipe, source)
         else:
             raise ValueError(f"unknown recipe format: {kind}")
     write_package(recipe_path.with_name("package.wasm"), content)
+
+
+def patch_wheel(recipe_path, recipe, archive, work):
+    import subprocess
+
+    tree = work / "wheel"
+    with zipfile.ZipFile(archive) as source:
+        record, = (name for name in source.namelist() if name.endswith(".dist-info/RECORD"))
+        source.extractall(tree)
+    (tree / record).unlink()
+    subprocess.run(["git", "apply", recipe_path.resolve().parent / recipe["patch"]],
+                   check=True, cwd=tree)
+    with io.BytesIO() as data:
+        records = io.StringIO(newline="")
+        writer = csv.writer(records, lineterminator="\n")
+        with zipfile.ZipFile(data, "w") as wheel:
+            for path in sorted(p for p in tree.rglob("*") if p.is_file()):
+                name = path.relative_to(tree).as_posix()
+                value = path.read_bytes()
+                digest = base64.urlsafe_b64encode(hashlib.sha256(value).digest()).rstrip(b"=")
+                writer.writerow((name, "sha256=" + digest.decode(), len(value)))
+                wheel.writestr(zipfile.ZipInfo(name), value, compress_type=zipfile.ZIP_DEFLATED)
+            writer.writerow((record, "", ""))
+            wheel.writestr(zipfile.ZipInfo(record), records.getvalue().encode())
+        return data.getvalue()
 
 
 def tree_wheel(recipe_path, recipe, source):

@@ -1,0 +1,8 @@
+requires = [
+  "certifi",
+  "h11>=0.16",
+  "anyio<5.0,>=4.0; extra == 'asyncio'",
+  "h2<5,>=3; extra == 'http2'",
+  "socksio==1.*; extra == 'socks'",
+  "trio<1.0,>=0.22.0; extra == 'trio'",
+]
