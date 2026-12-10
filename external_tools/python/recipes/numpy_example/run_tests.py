@@ -124,9 +124,9 @@ def run_group(args, source, env, work, index, targets):
     code = f"targets={targets!r}\n" + GUEST_SETUP
     cmd = [sys.executable, str(LOGGER), "--"] if LOGGER.is_file() else [str(args.sat)]
     with (output / "sat.txt").open("w") as log:
-        proc = subprocess.run(cmd + [args.env, "-c", code,
+        proc = subprocess.run(cmd + [args.env, "-c", code, "--",
             "--read", f"{source}::/upstream", "--read", f"{work / 'runtime'}::/1",
-            "--read-write", f"{output}::/scratch"],
+            "--write", f"{output}::/scratch"],
             stdout=log, stderr=subprocess.STDOUT, env=env)
     data = read_log(output / "pytest.txt")
     status = re.findall(r"^pytest exit code (\d+)$", data, re.M)

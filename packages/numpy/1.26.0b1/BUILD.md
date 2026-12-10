@@ -16,7 +16,7 @@ cargo build --locked --manifest-path sat/Cargo.toml
 export SAT_HOME="$work/registry"
 sat/target/debug/sat python-venv install 'numpy==1.26.0b1,idna==3.10' \
   --packages-dir "$work/packages" --name numpy-source-demo
-sat/target/debug/sat numpy-source-demo /smoke.py --read "$PWD/packages/smoke.py::/smoke.py"
+sat/target/debug/sat numpy-source-demo /smoke.py -- --read "$PWD/packages/smoke.py::/smoke.py"
 ```
 
 The smoke test checks the WASI platform, NumPy’s version, array operations, a dot product, a determinant, and idna. Successful output ends with `wasi 1.26.0b1 3 xn--bcher-kva.de`.

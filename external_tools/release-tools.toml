@@ -1,0 +1,2 @@
+# Tool packages included in SAT releases.
+tools = ["python", "jaq", "code", "markitdown", "ripgrep"]

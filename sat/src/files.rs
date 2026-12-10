@@ -1,17 +1,23 @@
-//! MVP convention: named imports expose text read/write, binary file writes, and directory listing.
-use crate::{metadata::Policy, runtime::State};
+//! MVP convention: named imported interfaces expose text read/write and directory list.
+
+use crate::{
+    access::{self, Access},
+    runtime::RuntimeState,
+};
 use anyhow::{Result, bail, ensure};
 use cap_std::fs::Dir;
 use std::{
     collections::BTreeMap,
+    fs::File,
     io::{Read, Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 use wasmtime::component::{Component, Linker, Type, types::ComponentItem};
 use wasmtime::{Engine, StoreContextMut};
 
 #[derive(Clone, Debug, serde::Serialize)]
-pub struct Capability {
+/// Operations requested by a named component import; these grant no authority.
+pub struct FilesystemImport {
     pub name: String,
     pub directory: bool,
     pub read: bool,
@@ -19,9 +25,15 @@ pub struct Capability {
     pub binary_write: bool,
 }
 
-pub fn discover(engine: &Engine, component: &Component) -> Result<Vec<Capability>> {
-    let mut caps = Vec::new();
+pub fn discover_filesystem_imports(
+    engine: &Engine,
+    component: &Component,
+) -> Result<Vec<FilesystemImport>> {
+    let mut filesystem_imports = Vec::new();
     for (name, item) in component.component_type().imports(engine) {
+        if name == crate::browser::INTERFACE {
+            continue;
+        }
         if name.starts_with("wasi:") {
             continue;
         }
@@ -30,10 +42,17 @@ pub fn discover(engine: &Engine, component: &Component) -> Result<Vec<Capability
         };
         let functions: Vec<_> = interface.exports(engine).collect();
         let directory = functions.iter().any(|(n, _)| *n == "list");
-        let read = functions.iter().any(|(n, _)| *n == "read");
-        let write = functions.iter().any(|(n, _)| *n == "write");
-        ensure!(read || write, "unsupported filesystem import {name}");
-        let mut binary_write = false;
+        let filesystem_import = FilesystemImport {
+            name: name.into(),
+            directory,
+            read: functions.iter().any(|(n, _)| *n == "read"),
+            write: functions.iter().any(|(n, _)| *n == "write"),
+            binary_write: functions.iter().any(|(n, item)| *n == "write" && matches!(&item.ty, ComponentItem::ComponentFunc(f) if matches!(f.params().last(), Some((_, Type::List(l))) if matches!(l.ty(), Type::U8)))),
+        };
+        ensure!(
+            filesystem_import.read || filesystem_import.write,
+            "unsupported filesystem import {name}"
+        );
         for (operation, item) in functions {
             ensure!(
                 ["read", "write", "list"].contains(&operation),
@@ -48,17 +67,17 @@ pub fn discover(engine: &Engine, component: &Component) -> Result<Vec<Capability
                 "write" => 1 + usize::from(directory),
                 _ => unreachable!(),
             };
-            let params: Vec<_> = f.params().map(|(_, ty)| ty).collect();
-            let text_params =
-                params.len() == count && params.iter().all(|ty| matches!(ty, Type::String));
-            let bytes_param = operation == "write"
-                && !directory
-                && matches!(params.as_slice(), [Type::List(list)] if matches!(list.ty(), Type::U8));
             ensure!(
-                !f.async_() && (text_params || bytes_param),
+                !f.async_()
+                    && f.params().len() == count
+                    && f.params().enumerate().all(|(i, (_, t))| {
+                        matches!(t, Type::String)
+                            || (operation == "write"
+                                && i == count - 1
+                                && matches!(t, Type::List(l) if matches!(l.ty(), Type::U8)))
+                    }),
                 "invalid parameters for {name}.{operation}"
             );
-            binary_write |= bytes_param;
             let result = match f.results().collect::<Vec<_>>().as_slice() {
                 [Type::Result(r)] => r.clone(),
                 _ => bail!("expected one result for {name}.{operation}"),
@@ -77,224 +96,260 @@ pub fn discover(engine: &Engine, component: &Component) -> Result<Vec<Capability
             };
             ensure!(ok, "invalid return type for {name}.{operation}");
         }
-        caps.push(Capability {
-            name: name.into(),
-            directory,
-            read,
-            write,
-            binary_write,
-        });
+        filesystem_imports.push(filesystem_import);
     }
-    Ok(caps)
+    Ok(filesystem_imports)
 }
 
-pub struct Binding {
-    resource: Resource,
+/// An opened resource with permissions limited by host grants.
+pub struct FilesystemBinding {
+    resource: BoundFilesystemResource,
     read: bool,
     write: bool,
-}
-enum Resource {
-    Directory(Dir),
-    File(cap_std::fs::File),
-    Destination {
-        parent: Dir,
-        name: std::ffi::OsString,
-    },
+    path: PathBuf,
+    access: Access,
 }
 
-pub fn open(cap: &Capability, path: &Path, policy: &Policy) -> Result<Binding> {
-    let rules = if cap.directory {
-        &policy.folders
-    } else {
-        &policy.files
-    };
-    let allows = |operation: &str| {
-        rules.as_ref().is_none_or(|rules| {
-            rules
-                .iter()
-                .any(|r| r.name == cap.name && r.access.iter().any(|s| s == operation))
+enum BoundFilesystemResource {
+    Directory(Dir),
+    File(File),
+}
+
+pub fn bind_filesystem_import(
+    filesystem_import: &FilesystemImport,
+    configured_path: &str,
+    access: &Access,
+    home: &Path,
+    cwd: &Path,
+) -> Result<FilesystemBinding> {
+    let path = access::expand_path(configured_path, home, cwd)?;
+    let path = std::fs::canonicalize(path)?;
+    // Binding a resource does not itself widen its granted authority.
+    let read = filesystem_import.read && access.authorize(&path, false).is_ok();
+    let write = filesystem_import.write && access.authorize(&path, true).is_ok();
+    ensure!(
+        read || write,
+        "no matching grant for binding {}",
+        filesystem_import.name
+    );
+    let grant = access
+        .grants
+        .iter()
+        .filter(|r| {
+            (!write || r.write) && (path == r.path || r.directory && path.starts_with(&r.path))
         })
-    };
-    let read = cap.read && allows("read");
-    let write = cap.write && allows("write");
-    ensure!(read || write, "package policy denies binding {}", cap.name);
-    let resource = if cap.directory {
-        Resource::Directory(Dir::open_ambient_dir(path, cap_std::ambient_authority())?)
-    } else if write && !read {
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let name = path
-            .file_name()
-            .ok_or_else(|| anyhow::anyhow!("file grant must name a file"))?
-            .to_os_string();
-        Resource::Destination {
-            parent: Dir::open_ambient_dir(parent, cap_std::ambient_authority())?,
-            name,
+        .max_by_key(|r| r.path.components().count())
+        .ok_or_else(|| anyhow::anyhow!("binding not granted"))?;
+    let resource = if grant.directory {
+        let dir = Dir::open_ambient_dir(&grant.path, cap_std::ambient_authority())?;
+        let relative_path = path
+            .strip_prefix(&grant.path)?
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("non UTF-8 binding"))?;
+        let (parent, name) = access::open_parent_directory_without_symlinks(&dir, relative_path)?;
+        if filesystem_import.directory {
+            use cap_fs_ext::DirExt;
+            BoundFilesystemResource::Directory(parent.open_dir_nofollow(name)?)
+        } else {
+            BoundFilesystemResource::File(access::open_file(&parent, &name, write, false)?)
         }
     } else {
-        Resource::File(open_file(path, read, write)?)
+        ensure!(!filesystem_import.directory, "binding requires directory");
+        // Explicit file grants pin the selected inode without exposing its parent.
+        BoundFilesystemResource::File(grant.open_file(write)?)
     };
-    Ok(Binding {
+    Ok(FilesystemBinding {
         resource,
         read,
         write,
+        path,
+        access: access.clone(),
     })
 }
 
-fn open_file(path: &Path, read: bool, write: bool) -> Result<cap_std::fs::File> {
-    use anyhow::Context;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let name = path.file_name().context("file grant must name a file")?;
-    let dir = Dir::open_ambient_dir(parent, cap_std::ambient_authority())?;
-    let mut options = cap_std::fs::OpenOptions::new();
-    options.read(read).write(write);
-    Ok(dir.open_with(name, &options)?)
-}
-
-fn safe_error<T>(r: std::io::Result<T>) -> Result<T, String> {
+fn hide_host_path_in_error<T>(r: std::io::Result<T>) -> Result<T, String> {
     // Do not disclose host paths in filesystem error messages.
     r.map_err(|e| format!("filesystem operation failed: {:?}", e.kind()))
 }
-impl Binding {
+
+impl FilesystemBinding {
+    fn authorize_relative_path(&self, path: &str, write: bool) -> Result<PathBuf, String> {
+        let path = Path::new(path);
+        if path.components().any(|c| {
+            !matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        }) {
+            return Err("filesystem access denied".into());
+        }
+        let host = self.path.join(path);
+        self.access
+            .authorize(&host, write)
+            .map_err(|_| "filesystem access denied".to_string())?;
+        Ok(host)
+    }
+
     fn read(&mut self, path: &str) -> Result<String, String> {
         if !self.read {
-            return Err("read denied by package policy".into());
+            return Err("read denied".into());
         }
-        match &mut self.resource {
-            Resource::Directory(dir) => safe_error(dir.read_to_string(path)),
-            Resource::File(file) => safe_error((|| {
+        self.authorize_relative_path(path, false)?;
+        let mut read = |file: &mut File| {
+            hide_host_path_in_error((|| {
+                access::check_file(file)?;
                 file.seek(SeekFrom::Start(0))?;
                 let mut text = String::new();
                 file.read_to_string(&mut text)?;
                 Ok(text)
-            })()),
-            Resource::Destination { .. } => Err("read denied by package policy".into()),
-        }
-    }
-    fn write(&mut self, path: &str, text: &str) -> Result<(), String> {
-        if !self.write {
-            return Err("write denied by package policy".into());
-        }
+            })())
+        };
         match &mut self.resource {
-            Resource::Directory(dir) => safe_error(dir.write(path, text)),
-            Resource::File(file) => safe_error((|| {
-                file.seek(SeekFrom::Start(0))?;
-                file.set_len(0)?;
-                file.write_all(text.as_bytes())
-            })()),
-            Resource::Destination { parent, name } => {
-                let mut options = cap_std::fs::OpenOptions::new();
-                options.write(true).create(true).truncate(true);
-                safe_error(
-                    parent
-                        .open_with(name, &options)
-                        .and_then(|mut file| file.write_all(text.as_bytes())),
-                )
+            BoundFilesystemResource::Directory(dir) => {
+                let (parent, name) = hide_host_path_in_error(
+                    access::open_parent_directory_without_symlinks(dir, path),
+                )?;
+                read(&mut hide_host_path_in_error(access::open_file(
+                    &parent, &name, false, false,
+                ))?)
             }
+            BoundFilesystemResource::File(file) => read(file),
         }
     }
-    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
+
+    fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
         if !self.write {
-            return Err("write denied by package policy".into());
+            return Err("write denied".into());
         }
-        match &mut self.resource {
-            Resource::File(file) => safe_error((|| {
+        self.authorize_relative_path(path, true)?;
+        let mut write = |file: &mut File| {
+            hide_host_path_in_error((|| {
+                access::check_file(file)?;
                 file.seek(SeekFrom::Start(0))?;
                 file.set_len(0)?;
                 file.write_all(bytes)
-            })()),
-            Resource::Destination { parent, name } => {
-                let mut options = cap_std::fs::OpenOptions::new();
-                options.write(true).create(true).truncate(true);
-                safe_error(
-                    parent
-                        .open_with(name, &options)
-                        .and_then(|mut file| file.write_all(bytes)),
-                )
+            })())
+        };
+        match &mut self.resource {
+            BoundFilesystemResource::Directory(dir) => {
+                let (parent, name) = hide_host_path_in_error(
+                    access::open_parent_directory_without_symlinks(dir, path),
+                )?;
+                write(&mut hide_host_path_in_error(access::open_file(
+                    &parent, &name, true, true,
+                ))?)
             }
-            Resource::Directory(_) => Err("binary writes require a file binding".into()),
+            BoundFilesystemResource::File(file) => write(file),
         }
     }
+
     fn list(&self, path: &str) -> Result<Vec<String>, String> {
         if !self.read {
-            return Err("list denied by package policy".into());
+            return Err("list denied".into());
         }
-        let Resource::Directory(dir) = &self.resource else {
+        let host = self.authorize_relative_path(path, false)?;
+        let BoundFilesystemResource::Directory(dir) = &self.resource else {
             return Err("not a directory".into());
         };
-        let mut names = safe_error(dir.read_dir(path).and_then(|entries| {
-            entries
-                .map(|entry| entry.map(|e| e.file_name().to_string_lossy().into_owned()))
-                .collect::<std::io::Result<Vec<_>>>()
-        }))?;
+        use cap_fs_ext::DirExt;
+        let (parent, name) =
+            hide_host_path_in_error(access::open_parent_directory_without_symlinks(dir, path))?;
+        let dir = hide_host_path_in_error(parent.open_dir_nofollow(name))?;
+        let mut names = vec![];
+        for entry in hide_host_path_in_error(dir.entries())? {
+            let entry = hide_host_path_in_error(entry)?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if self.access.authorize(&host.join(&name), false).is_ok()
+                && !hide_host_path_in_error(entry.file_type())?.is_symlink()
+            {
+                names.push(name);
+            }
+        }
         names.sort();
         Ok(names)
     }
 }
 
-pub fn link(linker: &mut Linker<State>, caps: &[Capability]) -> Result<()> {
-    for cap in caps {
-        let mut interface = linker.instance(&cap.name)?;
-        if cap.read {
-            let name = cap.name.clone();
-            if cap.directory {
+pub fn link_filesystem_imports(
+    linker: &mut Linker<RuntimeState>,
+    filesystem_imports: &[FilesystemImport],
+) -> Result<()> {
+    for filesystem_import in filesystem_imports {
+        let mut interface = linker.instance(&filesystem_import.name)?;
+        if filesystem_import.read {
+            let name = filesystem_import.name.clone();
+            if filesystem_import.directory {
                 interface.func_wrap(
                     "read",
-                    move |mut s: StoreContextMut<'_, State>, (path,): (String,)| {
+                    move |mut s: StoreContextMut<'_, RuntimeState>, (path,): (String,)| {
                         Ok((s.data_mut().files.get_mut(&name).unwrap().read(&path),))
                     },
                 )?;
             } else {
-                interface.func_wrap("read", move |mut s: StoreContextMut<'_, State>, (): ()| {
-                    Ok((s.data_mut().files.get_mut(&name).unwrap().read(""),))
-                })?;
-            }
-        }
-        if cap.write {
-            let name = cap.name.clone();
-            if cap.binary_write {
                 interface.func_wrap(
-                    "write",
-                    move |mut s: StoreContextMut<'_, State>, (bytes,): (Vec<u8>,)| {
-                        Ok((s
-                            .data_mut()
-                            .files
-                            .get_mut(&name)
-                            .unwrap()
-                            .write_bytes(&bytes),))
+                    "read",
+                    move |mut s: StoreContextMut<'_, RuntimeState>, (): ()| {
+                        Ok((s.data_mut().files.get_mut(&name).unwrap().read(""),))
                     },
                 )?;
-            } else if cap.directory {
+            }
+        }
+        if filesystem_import.write {
+            let name = filesystem_import.name.clone();
+            if filesystem_import.binary_write {
+                if filesystem_import.directory {
+                    interface.func_wrap(
+                        "write",
+                        move |mut s: StoreContextMut<'_, RuntimeState>,
+                              (path, bytes): (String, Vec<u8>)| {
+                            Ok((s
+                                .data_mut()
+                                .files
+                                .get_mut(&name)
+                                .unwrap()
+                                .write(&path, &bytes),))
+                        },
+                    )?;
+                } else {
+                    interface.func_wrap(
+                        "write",
+                        move |mut s: StoreContextMut<'_, RuntimeState>, (bytes,): (Vec<u8>,)| {
+                            Ok((s.data_mut().files.get_mut(&name).unwrap().write("", &bytes),))
+                        },
+                    )?;
+                }
+            } else if filesystem_import.directory {
                 interface.func_wrap(
                     "write",
-                    move |mut s: StoreContextMut<'_, State>, (path, text): (String, String)| {
+                    move |mut s: StoreContextMut<'_, RuntimeState>,
+                          (path, text): (String, String)| {
                         Ok((s
                             .data_mut()
                             .files
                             .get_mut(&name)
                             .unwrap()
-                            .write(&path, &text),))
+                            .write(&path, text.as_bytes()),))
                     },
                 )?;
             } else {
                 interface.func_wrap(
                     "write",
-                    move |mut s: StoreContextMut<'_, State>, (text,): (String,)| {
-                        Ok((s.data_mut().files.get_mut(&name).unwrap().write("", &text),))
+                    move |mut s: StoreContextMut<'_, RuntimeState>, (text,): (String,)| {
+                        Ok((s
+                            .data_mut()
+                            .files
+                            .get_mut(&name)
+                            .unwrap()
+                            .write("", text.as_bytes()),))
                     },
                 )?;
             }
         }
-        if cap.directory {
-            let name = cap.name.clone();
+        if filesystem_import.directory {
+            let name = filesystem_import.name.clone();
             interface.func_wrap(
                 "list",
-                move |s: StoreContextMut<'_, State>, (path,): (String,)| {
+                move |s: StoreContextMut<'_, RuntimeState>, (path,): (String,)| {
                     Ok((s.data().files[&name].list(&path),))
                 },
             )?;
@@ -303,4 +358,4 @@ pub fn link(linker: &mut Linker<State>, caps: &[Capability]) -> Result<()> {
     Ok(())
 }
 
-pub type Bindings = BTreeMap<String, Binding>;
+pub type FilesystemBindings = BTreeMap<String, FilesystemBinding>;

@@ -1,218 +1,48 @@
+//! Embedded component runner. Guest authority comes only from effective settings.
+
 use crate::{
-    files::{self, Capability},
-    metadata::{Package, Policy, valid_name},
+    files::{self, FilesystemImport},
+    metadata::valid_name,
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Arg, ArgAction, ArgGroup, Command};
-use http::{Request, Response};
-use http_body_util::BodyExt;
 use serde_json::{Value as Json, json};
-use std::{collections::BTreeSet, future::Future, path::Path, time::Duration};
-use wasmtime::component::{Component, Linker, ResourceTable, Type, Val, types::ComponentItem};
-use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
-use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
-use wasmtime_wasi_http::{
-    Error, RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView,
+use std::{
+    collections::BTreeSet,
+    io::{Read, Write},
+    path::Path,
 };
-
-type IoFuture = Box<dyn Future<Output = Result<(), Error>> + Send>;
-type ResponseFuture =
-    Box<dyn Future<Output = Result<(Response<WasiBody>, IoFuture), Error>> + Send>;
+use wasmtime::component::{Component, Linker, ResourceTable, Type, Val, types::ComponentItem};
+use wasmtime::{Config, Engine, Store};
+use wasmtime_wasi::p2::pipe::{MemoryInputPipe, MemoryOutputPipe};
+use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
+use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
 #[derive(Debug)]
-pub struct CommandExit(pub u8);
-impl std::fmt::Display for CommandExit {
+pub struct ToolExit(pub i32);
+impl std::fmt::Display for ToolExit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "command exited with status {}", self.0)
+        write!(f, "tool exited with status {}", self.0)
     }
 }
-impl std::error::Error for CommandExit {}
+impl std::error::Error for ToolExit {}
 
-const MAX_COMMAND_OUTPUT: usize = 8 * 1024 * 1024;
-const EXECUTION_TIMEOUT: Duration = Duration::from_secs(30);
-const EPOCH_INTERVAL: Duration = Duration::from_millis(10);
-const MAX_STDIN_BYTES: usize = 8 * 1024 * 1024;
-
-fn read_stdin_text(reader: impl std::io::Read) -> Result<String> {
-    use std::io::Read as _;
-    let mut bytes = Vec::new();
-    reader
-        .take((MAX_STDIN_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= MAX_STDIN_BYTES, "stdin exceeds 8 MiB limit");
-    String::from_utf8(bytes).context("stdin must be UTF-8")
-}
-
-// A separate OS thread keeps ticking even if a CPU-bound guest occupies the
-// executor's only thread. Dropping an invocation wakes and joins its ticker.
-struct EpochTicker {
-    stop: std::sync::mpsc::Sender<()>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-impl EpochTicker {
-    fn start(engine: &Engine) -> Result<Self> {
-        let (stop, receiver) = std::sync::mpsc::channel();
-        let engine = engine.clone();
-        let thread = std::thread::Builder::new()
-            .name("sat-epoch-clock".into())
-            .spawn(move || {
-                while matches!(
-                    receiver.recv_timeout(EPOCH_INTERVAL),
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                ) {
-                    engine.increment_epoch();
-                }
-            })
-            .context("cannot start guest execution clock")?;
-        Ok(Self {
-            stop,
-            thread: Some(thread),
-        })
-    }
-}
-impl Drop for EpochTicker {
-    fn drop(&mut self) {
-        let _ = self.stop.send(());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-fn configure_epoch_deadline<T: 'static>(store: &mut Store<T>) {
-    store.set_epoch_deadline(1);
-    // Yield at every tick so Tokio can enforce the wall-clock deadline even
-    // when guest code never calls a host function or otherwise suspends.
-    store.epoch_deadline_async_yield_and_update(1);
-}
-
-async fn execute_with_deadline<T>(
-    engine: &Engine,
-    limit: Duration,
-    execution: impl Future<Output = Result<T>>,
-) -> Result<T> {
-    let _ticker = EpochTicker::start(engine)?;
-    tokio::time::timeout(limit, execution)
-        .await
-        .with_context(|| format!("tool exceeded {} seconds", limit.as_secs_f64()))?
-}
-
-pub struct HttpPolicy {
-    pub allowed: bool,
-    pub package: Policy,
-    pub(crate) credential: Option<crate::credentials::Credential>,
-    #[cfg(test)]
-    fixture: Option<&'static [u8]>,
-}
-impl HttpPolicy {
-    pub fn permits(&self, method: &http::Method, uri: &http::Uri) -> bool {
-        if !self.allowed
-            || !matches!(uri.scheme_str(), Some("http" | "https"))
-            || uri.authority().is_none_or(|a| a.as_str().contains('@'))
-        {
-            return false;
-        }
-        let port = |u: &http::Uri| {
-            u.port_u16().unwrap_or(if u.scheme_str() == Some("https") {
-                443
-            } else {
-                80
-            })
-        };
-        self.package.http.as_ref().is_none_or(|rules| {
-            rules.iter().any(|r| {
-                let origin: http::Uri = r.origin.parse().expect("validated policy");
-                r.methods.iter().any(|m| m == method.as_str())
-                    && uri.scheme_str() == origin.scheme_str()
-                    && uri
-                        .host()
-                        .zip(origin.host())
-                        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
-                    && port(uri) == port(&origin)
-                    && r.paths.iter().any(|p| p == uri.path())
-            })
-        })
-    }
-}
-impl HttpPolicy {
-    fn authorize<B>(&self, request: &mut Request<B>) -> Result<(), Error> {
-        if !self.permits(request.method(), request.uri()) {
-            return Err(Error::HttpRequestDenied);
-        }
-        if let Some(credential) = &self.credential {
-            let scope = HttpPolicy {
-                allowed: true,
-                package: credential.scope.clone(),
-                credential: None,
-                #[cfg(test)]
-                fixture: None,
-            };
-            if !scope.permits(request.method(), request.uri()) {
-                return Err(Error::HttpRequestDenied);
-            }
-            request
-                .headers_mut()
-                .insert(credential.header.clone(), credential.value.clone());
-        }
-        let host = request.uri().authority().unwrap().as_str().parse().unwrap();
-        request.headers_mut().insert(http::header::HOST, host);
-        Ok(())
-    }
-}
-impl WasiHttpHooks for HttpPolicy {
-    fn is_forbidden_header(&mut self, name: &http::HeaderName) -> bool {
-        self.credential.as_ref().is_some_and(|c| &c.header == name)
-            || wasmtime_wasi_http::DEFAULT_FORBIDDEN_HEADERS.contains(name)
-    }
-
-    fn send_request(
-        &mut self,
-        mut request: Request<WasiBody>,
-        _: Option<RequestOptions>,
-        _: IoFuture,
-    ) -> ResponseFuture {
-        if let Err(error) = self.authorize(&mut request) {
-            return Box::new(async move { Err(error) });
-        }
-        #[cfg(test)]
-        if let Some(fixture) = self.fixture {
-            return Box::new(async move {
-                let body: WasiBody = http_body_util::Full::new(fixture.into())
-                    .map_err(Error::from)
-                    .boxed_unsync();
-                Ok((Response::new(body), Box::new(async { Ok(()) }) as IoFuture))
-            });
-        }
-        Box::new(async move {
-            let options = RequestOptions {
-                connect_timeout: Some(Duration::from_secs(10)),
-                first_byte_timeout: Some(Duration::from_secs(20)),
-                between_bytes_timeout: Some(Duration::from_secs(10)),
-            };
-            // Wasmtime's transport sends one request; it does not follow redirects.
-            let (response, io) =
-                wasmtime_wasi_http::default_send_request(request, Some(options)).await?;
-            Ok((
-                response.map(BodyExt::boxed_unsync),
-                Box::new(io) as IoFuture,
-            ))
-        })
-    }
-}
-
-pub struct State {
+pub struct RuntimeState {
+    pub(crate) browser: crate::browser::Connection,
     pub(crate) wasi: WasiCtx,
     http: WasiHttpCtx,
     pub(crate) table: ResourceTable,
-    pub(crate) grant_roots: Vec<(String, crate::grants::GrantRoot)>,
+    pub(crate) granted_descriptors: Vec<(String, crate::grants::GrantedDescriptor)>,
     pub(crate) descriptor_paths: std::collections::BTreeMap<u32, String>,
     pub(crate) guest_cwd: Option<String>,
-    pub(crate) single_files: Vec<(wasmtime_wasi::filesystem::File, String)>,
-    policy: HttpPolicy,
-    pub files: files::Bindings,
-    limits: StoreLimits,
+    pub(crate) single_file_preopens: Vec<(wasmtime_wasi::filesystem::File, String)>,
+    http_permissions: crate::config::HttpPermissions,
+    pub files: files::FilesystemBindings,
+    pub(crate) access: crate::access::Access,
+    pub(crate) directory_stream_paths: std::collections::BTreeMap<u32, String>,
 }
-impl WasiView for State {
+
+impl WasiView for RuntimeState {
     fn ctx(&mut self) -> WasiCtxView<'_> {
         WasiCtxView {
             ctx: &mut self.wasi,
@@ -220,42 +50,56 @@ impl WasiView for State {
         }
     }
 }
-impl WasiHttpView for State {
+
+impl WasiHttpView for RuntimeState {
     fn http(&mut self) -> WasiHttpCtxView<'_> {
         WasiHttpCtxView {
             ctx: &mut self.http,
             table: &mut self.table,
-            hooks: &mut self.policy,
+            hooks: &mut self.http_permissions,
         }
     }
 }
 
-pub struct Tool {
-    pub package: Package,
+pub struct LoadedTool {
+    pub metadata: crate::metadata::ToolMetadata,
     engine: Engine,
     component: Component,
-    linker: Linker<State>,
+    linker: Linker<RuntimeState>,
     pub params: Vec<(String, Type)>,
-    pub caps: Vec<Capability>,
+    pub filesystem_imports: Vec<FilesystemImport>,
     pub uses_http: bool,
+    #[cfg(test)]
+    pub(crate) compilation_cache: Option<wasmtime::Cache>,
 }
-impl Tool {
-    pub fn load(bytes: &[u8]) -> Result<Self> {
-        let package = Package::read(bytes)?;
+
+impl LoadedTool {
+    pub fn load(bytes: &[u8], metadata: crate::metadata::ToolMetadata) -> Result<Self> {
+        Self::load_with_cache(bytes, metadata, None)
+    }
+
+    pub fn load_with_cache(
+        bytes: &[u8],
+        metadata: crate::metadata::ToolMetadata,
+        cache_directory: Option<&Path>,
+    ) -> Result<Self> {
         let mut config = Config::new();
-        config.epoch_interruption(true);
-        // Optimize guest execution; the cache amortizes compilation across invocations.
-        config.cranelift_opt_level(wasmtime::OptLevel::Speed);
-        // Cache compiled code in the same trusted local state as the registry.
-        let cache_config: wasmtime::CacheConfig = serde_json::from_value(json!({
-            "directory": crate::home()?.join(".cache")
-        }))?;
-        config.cache(Some(wasmtime::Cache::new(cache_config)?));
+        let compilation_cache = cache_directory
+            .map(|directory| {
+                let mut cache_config = wasmtime::CacheConfig::new();
+                cache_config.with_directory(directory);
+                wasmtime::Cache::new(cache_config)
+            })
+            .transpose()?;
+        config.cache(compilation_cache.clone());
+        // Fuel is deliberately unlimited; filesystem/network authority is enforced separately.
+        config.consume_fuel(false);
+        config.cranelift_opt_level(wasmtime::OptLevel::None);
         let engine = Engine::new(&config)?;
         let component = Component::new(&engine, bytes)?;
         let component_type = component.component_type();
         let export = component_type
-            .get_export(&engine, &package.tool.entrypoint)
+            .get_export(&engine, &metadata.entrypoint)
             .context("entrypoint is not exported")?;
         let ComponentItem::ComponentFunc(func) = export.ty else {
             bail!("entrypoint must be a root function");
@@ -264,43 +108,40 @@ impl Tool {
         let params: Vec<_> = func.params().map(|(n, t)| (n.to_owned(), t)).collect();
         for (_, ty) in &params {
             ensure!(
-                supported(ty),
-                "arguments support strings, string lists, bool, scalar numbers and options of those types"
+                is_supported_argument_type(ty),
+                "arguments support scalars, string lists, and options of those types"
             );
         }
-        if package.tool.command_output {
+        let filesystem_imports = files::discover_filesystem_imports(&engine, &component)?;
+        if let Some(name) = &metadata.stdin {
             ensure!(
-                func.results().collect::<Vec<_>>() == vec![Type::S32],
-                "command_output requires one s32 exit status result"
-            );
-            ensure!(
-                !package.tool.verbatim_output,
-                "command_output conflicts with verbatim_output"
+                params.iter().any(|(n, t)| n == name
+                    && matches!(t, Type::Option(o) if matches!(o.ty(), Type::String))),
+                "stdin must name an optional string parameter"
             );
         }
-        let caps = files::discover(&engine, &component)?;
-        let mut names: BTreeSet<String> = ["help", "json", "allow-http", "read", "read-write"]
-            .map(str::to_owned)
-            .into();
+        ensure!(
+            !(metadata.command_output && metadata.verbatim_output),
+            "command_output conflicts with verbatim_output"
+        );
+        if metadata.command_output {
+            ensure!(
+                matches!(func.results().collect::<Vec<_>>().as_slice(), [Type::S32]),
+                "command_output requires an s32 exit status"
+            );
+        }
+        if metadata.cli_passthrough {
+            ensure!(
+                metadata.command_output
+                    && metadata.stdin.is_none()
+                    && matches!(params.as_slice(), [(name, Type::List(l))] if name == "args" && matches!(l.ty(), Type::String))
+                    && filesystem_imports.is_empty(),
+                "cli_passthrough requires run(args: list<string>) -> s32 and standard WASI imports only"
+            );
+        }
+        let mut names: BTreeSet<String> = ["help", "json", "stdin"].map(str::to_owned).into();
         let mut shorts = BTreeSet::from(['h']);
-        if let Some(name) = &package.tool.stdin {
-            ensure!(
-                params.iter().any(|(n, ty)| n == name
-                    && matches!(ty,
-                Type::Option(inner) if matches!(inner.ty(), Type::String))),
-                "stdin must name an optional string WIT parameter"
-            );
-            ensure!(
-                package
-                    .tool
-                    .options
-                    .get(name)
-                    .is_some_and(|option| option.default.is_none()),
-                "stdin parameter must be an option without a default"
-            );
-            names.insert("stdin".into());
-        }
-        for option in package.tool.options.values() {
+        for option in metadata.options.values() {
             if let Some(short) = option.short {
                 ensure!(
                     short.is_ascii_alphabetic() && shorts.insert(short),
@@ -309,12 +150,11 @@ impl Tool {
             }
         }
         let mut mapped = BTreeSet::new();
-        for name in package
-            .tool
+        for name in metadata
             .arguments
             .iter()
             .map(|a| &a.name)
-            .chain(package.tool.options.keys())
+            .chain(metadata.options.keys())
         {
             ensure!(
                 valid_name(name) && names.insert(name.clone()),
@@ -324,13 +164,8 @@ impl Tool {
                 .iter()
                 .find(|(n, _)| n == name)
                 .with_context(|| format!("unknown WIT parameter {name}"))?;
-            if let Some(default) = package
-                .tool
-                .options
-                .get(name)
-                .and_then(|o| o.default.as_ref())
-            {
-                parse_value(ty, &default_text(default)?)?;
+            if let Some(default) = metadata.options.get(name).and_then(|o| o.default.as_ref()) {
+                parse_argument_value(ty, &format_default_value(default)?)?;
             }
             mapped.insert(name.clone());
         }
@@ -339,20 +174,20 @@ impl Tool {
             "metadata must describe every entrypoint parameter"
         );
         let mut optional_seen = false;
-        for (index, argument) in package.tool.arguments.iter().enumerate() {
+        for (index, argument) in metadata.arguments.iter().enumerate() {
             let ty = &params.iter().find(|(n, _)| n == &argument.name).unwrap().1;
             ensure!(
-                !is_string_list(ty) || index + 1 == package.tool.arguments.len(),
-                "a positional list must be last"
+                !string_list_type(ty) || index + 1 == metadata.arguments.len(),
+                "positional list must be last"
             );
-            let optional = matches!(ty, Type::Option(_));
+            let is_optional_parameter = matches!(ty, Type::Option(_));
             ensure!(
-                !optional_seen || optional,
+                !optional_seen || is_optional_parameter,
                 "required positional arguments must precede optional ones"
             );
-            optional_seen |= optional;
+            optional_seen |= is_optional_parameter;
         }
-        let choice = &package.tool.exactly_one_of;
+        let choice = &metadata.exactly_one_of;
         if !choice.is_empty() {
             ensure!(
                 choice.len() >= 2,
@@ -368,8 +203,7 @@ impl Tool {
                     "exactly_one_of must name distinct optional WIT parameters: {name}"
                 );
                 ensure!(
-                    package
-                        .tool
+                    metadata
                         .options
                         .get(name)
                         .is_none_or(|o| o.default.is_none()),
@@ -377,61 +211,47 @@ impl Tool {
                 );
             }
         }
-        for cap in &caps {
+        for filesystem_import in &filesystem_imports {
             ensure!(
-                valid_name(&cap.name) && names.insert(cap.name.clone()),
+                valid_name(&filesystem_import.name) && names.insert(filesystem_import.name.clone()),
                 "invalid or conflicting resource name {}",
-                cap.name
+                filesystem_import.name
             );
-        }
-        for (rules, directory) in [
-            (&package.policy.files, false),
-            (&package.policy.folders, true),
-        ] {
-            for rule in rules.iter().flatten() {
-                ensure!(
-                    caps.iter()
-                        .any(|c| c.name == rule.name && c.directory == directory),
-                    "policy names an unknown resource {}",
-                    rule.name
-                );
-            }
         }
         let uses_http = component_type
             .imports(&engine)
             .any(|(n, _)| n.starts_with("wasi:http/outgoing-handler@"));
-        ensure!(
-            uses_http || package.policy.http.as_ref().is_none_or(Vec::is_empty),
-            "HTTP policy supplied for a component without outgoing HTTP"
-        );
         let mut linker = Linker::new(&engine);
         wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
         wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker)?;
-        files::link(&mut linker, &caps)?;
-        crate::grants::link(&mut linker)?;
+        files::link_filesystem_imports(&mut linker, &filesystem_imports)?;
+        crate::grants::link_filesystem_permissions(&mut linker)?;
+        crate::browser::link(&mut linker)?;
         // Resolves imports and checks their types without executing guest code.
         linker.instantiate_pre(&component)?;
         Ok(Self {
-            package,
+            metadata,
             engine,
             component,
             linker,
             params,
-            caps,
+            filesystem_imports,
             uses_http,
+            #[cfg(test)]
+            compilation_cache,
         })
     }
 
-    fn optional(&self, name: &str) -> bool {
+    fn is_optional_parameter(&self, name: &str) -> bool {
         self.params
             .iter()
             .any(|(n, t)| n == name && matches!(t, Type::Option(_)))
     }
 
     pub fn command(&self) -> Result<Command> {
-        let mut cmd = Command::new(self.package.tool.name.clone())
-            .about(self.package.tool.description.clone())
-            .version(self.package.tool.version.clone())
+        let mut cmd = Command::new(self.metadata.name.clone())
+            .about(self.metadata.description.clone())
+            .version(self.metadata.version.clone())
             .disable_version_flag(true)
             .arg(
                 Arg::new("json")
@@ -439,95 +259,78 @@ impl Tool {
                     .action(ArgAction::SetTrue)
                     .help("Print structured output/help"),
             );
-        if let Some(name) = &self.package.tool.stdin {
-            cmd = cmd.arg(Arg::new("stdin").long("stdin").action(ArgAction::SetTrue)
-                .conflicts_with(name.clone())
-                .help("Pass UTF-8 stdin to the tool (maximum 8 MiB; does not inherit guest stdio)"));
-        }
-        for name in ["read", "read-write"] {
+        if self.metadata.stdin.is_some() {
             cmd = cmd.arg(
-                Arg::new(name)
-                    .long(name)
-                    .value_name("HOST[::GUEST]")
-                    .action(ArgAction::Append)
-                    .help(if name == "read" {
-                        "Grant read-only access to a file or directory"
-                    } else {
-                        "Grant read/write access to a file or directory"
-                    }),
-            );
-        }
-        if self.uses_http {
-            cmd = cmd.arg(
-                Arg::new("allow-http")
-                    .long("allow-http")
+                Arg::new("stdin")
+                    .long("stdin")
                     .action(ArgAction::SetTrue)
-                    .help("Grant outgoing HTTP within the embedded package policy"),
+                    .conflicts_with(self.metadata.stdin.clone().unwrap())
+                    .help("Read UTF-8 input from host stdin"),
             );
         }
-        for (i, spec) in self.package.tool.arguments.iter().enumerate() {
+        for (i, spec) in self.metadata.arguments.iter().enumerate() {
             let mut arg = Arg::new(spec.name.clone())
                 .index(i + 1)
-                .required(!self.optional(&spec.name))
+                .required(!self.is_optional_parameter(&spec.name))
                 .help(spec.help.clone());
-            let ty = &self.params.iter().find(|(n, _)| n == &spec.name).unwrap().1;
-            if is_string_list(ty) {
+            if string_list_type(&self.params.iter().find(|(n, _)| n == &spec.name).unwrap().1) {
                 arg = arg
-                    .action(ArgAction::Append)
-                    .num_args(if self.optional(&spec.name) { 0.. } else { 1.. })
-                    .trailing_var_arg(true)
-                    .allow_hyphen_values(true);
+                    .num_args(1..)
+                    .allow_hyphen_values(true)
+                    .trailing_var_arg(true);
             }
             cmd = cmd.arg(arg);
         }
-        for (name, spec) in &self.package.tool.options {
+        for (name, spec) in &self.metadata.options {
             let mut arg = Arg::new(name.clone())
                 .long(name.clone())
                 .help(spec.help.clone());
-            let ty = &self.params.iter().find(|(n, _)| n == name).unwrap().1;
-            if is_string_list(ty) {
-                arg = arg.action(ArgAction::Append).value_name("VALUE");
-            }
             if let Some(short) = spec.short {
                 arg = arg.short(short);
             }
             if let Some(value) = &spec.default {
-                arg = arg.default_value(default_text(value)?);
+                arg = arg.default_value(format_default_value(value)?);
             } else {
-                arg = arg.required(!self.optional(name));
+                arg = arg.required(!self.is_optional_parameter(name));
+            }
+            if string_list_type(&self.params.iter().find(|(n, _)| n == name).unwrap().1) {
+                arg = arg.action(ArgAction::Append);
             }
             cmd = cmd.arg(arg);
         }
-        if !self.package.tool.exactly_one_of.is_empty() {
+        if !self.metadata.exactly_one_of.is_empty() {
             cmd = cmd.group(
                 ArgGroup::new("@sat:exactly-one")
-                    .args(self.package.tool.exactly_one_of.clone())
+                    .args(self.metadata.exactly_one_of.clone())
                     .required(true)
                     .multiple(false),
             );
         }
-        for cap in &self.caps {
+        for filesystem_import in &self.filesystem_imports {
             cmd = cmd.arg(
-                Arg::new(cap.name.clone())
-                    .long(cap.name.clone())
+                Arg::new(filesystem_import.name.clone())
+                    .long(filesystem_import.name.clone())
                     .required(true)
                     .value_name("PATH")
                     .help(format!(
                         "Bind a {} ({})",
-                        if cap.directory { "directory" } else { "file" },
-                        if cap.write {
-                            "writable unless restricted by policy"
+                        if filesystem_import.directory {
+                            "directory"
+                        } else {
+                            "file"
+                        },
+                        if filesystem_import.write {
+                            "requires a matching write grant"
                         } else {
                             "read-only"
                         }
                     )),
             );
         }
-        if !self.package.tool.examples.is_empty() {
+        if !self.metadata.examples.is_empty() {
             cmd = cmd.after_help(format!(
                 "Examples:\n{}",
-                self.package
-                    .tool
+                self.metadata
                     .examples
                     .iter()
                     .map(|e| format!("  {}", e.command))
@@ -538,185 +341,229 @@ impl Tool {
         Ok(cmd)
     }
 
-    pub async fn run(&self, args: &[String]) -> Result<()> {
-        // SAT and generated tool options share one parser. Accept a separator
-        // between host grants and tool options, without changing option values.
-        let mut args = args.to_vec();
-        if !self.package.tool.command_output
-            && let Some(index) = args.iter().position(|a| a == "--")
+    pub async fn run(
+        &self,
+        args: &[String],
+        settings: &crate::config::ToolSettings,
+        home: &Path,
+        cwd: &Path,
+    ) -> Result<()> {
+        if !self.metadata.cli_passthrough
+            && args.iter().any(|a| a == "--help" || a == "-h")
+            && args.iter().any(|a| a == "--json")
         {
-            args.remove(index);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "tool": self.metadata,
+                    "parameters": self.params.iter().map(|(name,t)| json!({"name":name,"type":format!("{t:?}")})).collect::<Vec<_>>(),
+                    "resources": self.filesystem_imports, "uses_http": self.uses_http,
+                    "permissions": ["--read", "--write", "--allow-http", "--deny-http"],
+                }))?
+            );
+            return Ok(());
         }
-        let matches = match self.command()?.try_get_matches_from(
-            std::iter::once(self.package.tool.name.clone()).chain(args.iter().cloned()),
-        ) {
-            Ok(m) => m,
-            Err(e) if e.kind() == clap::error::ErrorKind::DisplayHelp => {
-                if args.iter().any(|a| a == "--json") {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&json!({
-                            "tool": self.package.tool, "policy": self.package.policy,
-                            "parameters": self.params.iter().map(|(name,t)| json!({"name":name,"type":format!("{t:?}")})).collect::<Vec<_>>(),
-                            "resources": self.caps, "requires_http_grant": self.uses_http,
-                            "filesystem_grants": ["--read PATH", "--read-write PATH"],
-                        }))?
-                    );
-                } else {
+        let matches = if self.metadata.cli_passthrough {
+            // Upstream parses every tool argument, including --help and --version.
+            Command::new("internal")
+                .arg(Arg::new("json").long("json").action(ArgAction::SetTrue))
+                .try_get_matches_from(["internal"])?
+        } else {
+            match self.command()?.try_get_matches_from(
+                std::iter::once(self.metadata.name.clone()).chain(args.iter().cloned()),
+            ) {
+                Ok(m) => m,
+                Err(e) if e.kind() == clap::error::ErrorKind::DisplayHelp => {
                     print!("{e}");
+                    return Ok(());
                 }
-                return Ok(());
+                Err(e) => return Err(e.into()),
             }
-            Err(e) => return Err(e.into()),
         };
-        let mut params = self
+        let stdin_text = if self.metadata.stdin.is_some() && matches.get_flag("stdin") {
+            let mut text = String::new();
+            std::io::stdin()
+                .take(16 * 1024 * 1024 + 1)
+                .read_to_string(&mut text)?;
+            ensure!(text.len() <= 16 * 1024 * 1024, "stdin exceeds 16 MiB");
+            Some(text)
+        } else {
+            None
+        };
+        let input = self.metadata.stdin.as_ref().and_then(|name| {
+            stdin_text
+                .clone()
+                .or_else(|| matches.get_one::<String>(name).cloned())
+        });
+        let params = self
             .params
             .iter()
-            .map(|(n, t)| parse_matches(t, n, &matches))
+            .map(|(n, t)| {
+                if self.metadata.cli_passthrough {
+                    return Ok(Val::List(args.iter().cloned().map(Val::String).collect()));
+                }
+                if self.metadata.stdin.as_ref() == Some(n)
+                    && let Some(text) = &input
+                {
+                    return parse_argument_value(t, text);
+                }
+                if string_list_type(t) {
+                    let values = matches
+                        .get_many::<String>(n)
+                        .map(|v| v.map(|s| Val::String(s.clone())).collect::<Vec<_>>());
+                    return match (t, values) {
+                        (Type::Option(_), Some(v)) => Ok(Val::Option(Some(Box::new(Val::List(v))))),
+                        (Type::Option(_), None) => Ok(Val::Option(None)),
+                        (_, Some(v)) => Ok(Val::List(v)),
+                        _ => bail!("missing parameter {n}"),
+                    };
+                }
+                match matches.get_one::<String>(n) {
+                    Some(v) => parse_argument_value(t, v),
+                    None if matches!(t, Type::Option(_)) => Ok(Val::Option(None)),
+                    None => bail!("missing parameter {n}"),
+                }
+            })
             .collect::<Result<Vec<_>>>()?;
-        if let Some(name) = &self.package.tool.stdin
-            && matches.get_flag("stdin")
-        {
-            let text = read_stdin_text(std::io::stdin().lock())?;
-            let index = self.params.iter().position(|(n, _)| n == name).unwrap();
-            params[index] = Val::Option(Some(Box::new(Val::String(text))));
-        }
-        let mut bindings = files::Bindings::new();
-        for cap in &self.caps {
+        let access = crate::access::Access::for_invocation(settings, home, cwd)?;
+        let mut bindings = files::FilesystemBindings::new();
+        for filesystem_import in &self.filesystem_imports {
             bindings.insert(
-                cap.name.clone(),
-                files::open(
-                    cap,
-                    Path::new(matches.get_one::<String>(&cap.name).unwrap()),
-                    &self.package.policy,
-                )
-                .with_context(|| format!("cannot bind {}", cap.name))?,
+                filesystem_import.name.clone(),
+                files::bind_filesystem_import(
+                    filesystem_import,
+                    matches.get_one::<String>(&filesystem_import.name).unwrap(),
+                    &access,
+                    home,
+                    cwd,
+                )?,
             );
         }
         let mut wasi = WasiCtxBuilder::new();
         wasi.allow_tcp(false)
             .allow_udp(false)
             .allow_ip_name_lookup(false);
-        let (single_files, guest_cwd) =
-            crate::grants::configure(&mut wasi, &matches, &self.package.policy)?;
-        let stdout = wasmtime_wasi::p2::pipe::MemoryOutputPipe::new(MAX_COMMAND_OUTPUT);
-        let stderr = wasmtime_wasi::p2::pipe::MemoryOutputPipe::new(MAX_COMMAND_OUTPUT);
-        if self.package.tool.command_output {
-            let mut argv = vec![self.package.tool.name.clone()];
-            for argument in &self.package.tool.arguments {
-                if let Some(values) = matches.get_many::<String>(&argument.name) {
-                    argv.extend(values.cloned());
+        let stdout = MemoryOutputPipe::new(16 * 1024 * 1024);
+        let stderr = MemoryOutputPipe::new(1024 * 1024);
+        if self.metadata.command_output {
+            // Upstream coreutils also consult WASI argv for the utility name.
+            wasi.arg(&self.metadata.name);
+            if self.metadata.cli_passthrough {
+                wasi.args(args);
+            }
+            for argument in self
+                .metadata
+                .arguments
+                .iter()
+                .filter(|_| !self.metadata.cli_passthrough)
+            {
+                if string_list_type(
+                    &self
+                        .params
+                        .iter()
+                        .find(|(n, _)| n == &argument.name)
+                        .unwrap()
+                        .1,
+                ) && let Some(values) = matches.get_many::<String>(&argument.name)
+                {
+                    wasi.args(&values.cloned().collect::<Vec<_>>());
                 }
             }
-            let input = self
-                .package
-                .tool
-                .stdin
-                .as_ref()
-                .and_then(|name| {
-                    let index = self.params.iter().position(|(n, _)| n == name)?;
-                    match &params[index] {
-                        Val::Option(Some(value)) => match value.as_ref() {
-                            Val::String(text) => Some(text.clone()),
-                            _ => None,
-                        },
-                        _ => None,
-                    }
-                })
-                .unwrap_or_default();
-            ensure!(input.len() <= MAX_STDIN_BYTES, "input exceeds 8 MiB limit");
-            wasi.args(&argv)
-                .stdin(wasmtime_wasi::p2::pipe::MemoryInputPipe::new(
-                    input.into_bytes(),
-                ))
+            wasi.stdin(MemoryInputPipe::new(input.unwrap_or_default().into_bytes()))
                 .stdout(stdout.clone())
                 .stderr(stderr.clone());
         }
-        // No inherited stdio/environment or raw sockets; clocks/random use WASI defaults.
+        let guest_cwd = if self.metadata.cli_passthrough {
+            // A synthetic cwd supplies path resolution, never ambient directory access.
+            let path = crate::access::convert_to_guest_path(cwd)?;
+            wasi.env("PWD", &path).inherit_stdin();
+            Some(path)
+        } else {
+            None
+        };
+        let single_file_preopens = crate::grants::configure_preopens(&mut wasi, &access)?;
         let mut store = Store::new(
             &self.engine,
-            State {
+            RuntimeState {
+                browser: crate::browser::Connection::new(settings.cdp_endpoint.clone())?,
                 wasi: wasi.build(),
-                single_files,
+                single_file_preopens,
                 guest_cwd,
-                grant_roots: Vec::new(),
+                granted_descriptors: Vec::new(),
                 descriptor_paths: Default::default(),
+                directory_stream_paths: Default::default(),
                 http: WasiHttpCtx::new(),
                 table: ResourceTable::new(),
-                policy: HttpPolicy {
-                    allowed: self.uses_http && matches.get_flag("allow-http"),
-                    package: self.package.policy.clone(),
-                    #[cfg(test)]
-                    fixture: None,
-                    credential: if self.uses_http && matches.get_flag("allow-http") {
-                        crate::credentials::load(&self.package.tool.name)?
-                    } else {
-                        None
-                    },
-                },
+                http_permissions: settings.http_permissions.clone(),
                 files: bindings,
-                limits: StoreLimitsBuilder::new()
-                    .memory_size(64 * 1024 * 1024)
-                    .build(),
+                access,
             },
         );
-        store.limiter(|s| &mut s.limits);
-        configure_epoch_deadline(&mut store);
-        let result = execute_with_deadline(&self.engine, EXECUTION_TIMEOUT, async {
-            let instance = self
-                .linker
-                .instantiate_async(&mut store, &self.component)
-                .await?;
-            let f = instance
-                .get_func(&mut store, &self.package.tool.entrypoint)
-                .context("missing entrypoint")?;
-            let mut results = vec![Val::Bool(false); f.ty(&store).results().len()];
-            f.call_async(&mut store, &params, &mut results).await?;
-            let mut output = results.iter().map(to_json).collect::<Result<Vec<_>>>()?;
-            Ok::<_, anyhow::Error>(if output.len() == 1 {
-                output.remove(0)
+        let instance = self
+            .linker
+            .instantiate_async(&mut store, &self.component)
+            .await?;
+        let f = instance
+            .get_func(&mut store, &self.metadata.entrypoint)
+            .context("missing entrypoint")?;
+        let mut results = vec![Val::Bool(false); f.ty(&store).results().len()];
+        let process_exit = match f.call_async(&mut store, &params, &mut results).await {
+            Ok(()) => {
+                f.post_return_async(&mut store).await?;
+                None
+            }
+            Err(error) => {
+                if self.metadata.command_output
+                    && let Some(exit) = error.downcast_ref::<wasmtime_wasi::I32Exit>()
+                {
+                    // Upstream C CLIs use WASI process exit, including exit(0)
+                    // for help/version. This is a status, not a guest trap.
+                    Some(exit.0)
+                } else {
+                    if self.metadata.command_output {
+                        std::io::stderr().write_all(&stderr.contents())?;
+                    }
+                    return Err(error.into());
+                }
+            }
+        };
+        if self.metadata.command_output {
+            std::io::stderr().write_all(&stderr.contents())?;
+            let status = if let Some(status) = process_exit {
+                status
             } else {
-                Json::Array(output)
-            })
-        })
-        .await?;
-        if self.package.tool.command_output {
-            use std::io::Write;
-            let out = stdout.contents();
-            let err = stderr.contents();
-            ensure!(
-                out.len() < MAX_COMMAND_OUTPUT && err.len() < MAX_COMMAND_OUTPUT,
-                "command output reached 8 MiB limit; narrow the input"
-            );
-            let status = result.as_i64().context("invalid command exit status")?;
-            ensure!(
-                (0..=255).contains(&status),
-                "invalid command exit status: {status}"
-            );
-            if matches.get_flag("json") {
-                let encode = |bytes: &[u8]| match std::str::from_utf8(bytes) {
-                    Ok(text) => json!(text),
-                    Err(_) => json!(bytes),
+                let [Val::S32(status)] = results.as_slice() else {
+                    bail!("expected command exit status")
                 };
+                *status
+            };
+
+            if matches.get_flag("json") {
                 println!(
                     "{}",
-                    serde_json::to_string(&json!({
-                        "stdout": encode(&out), "stderr": encode(&err), "exit_code": status
-                    }))?
+                    serde_json::to_string(&String::from_utf8(stdout.contents().to_vec())?)?
                 );
             } else {
-                std::io::stdout().lock().write_all(&out)?;
-                std::io::stderr().lock().write_all(&err)?;
+                std::io::stdout().write_all(&stdout.contents())?;
             }
             if status != 0 {
-                return Err(CommandExit(status as u8).into());
+                return Err(ToolExit(status).into());
             }
             return Ok(());
         }
+        let mut output = results
+            .iter()
+            .map(component_value_to_json)
+            .collect::<Result<Vec<_>>>()?;
+        let result = if output.len() == 1 {
+            output.remove(0)
+        } else {
+            Json::Array(output)
+        };
         if !matches.get_flag("json")
             && let Json::String(text) = &result
         {
-            if self.package.tool.verbatim_output {
+            if self.metadata.verbatim_output {
                 print!("{text}");
             } else {
                 println!("{text}");
@@ -728,62 +575,59 @@ impl Tool {
     }
 }
 
-fn supported(t: &Type) -> bool {
-    if let Type::Option(inner) = t {
-        let inner = inner.ty();
-        return !matches!(inner, Type::Option(_)) && (is_string_list(&inner) || supported(&inner));
-    }
-    is_string_list(t)
-        || matches!(
-            t,
-            Type::String
-                | Type::Bool
-                | Type::U32
-                | Type::U64
-                | Type::S32
-                | Type::S64
-                | Type::Float32
-                | Type::Float64
-        )
-}
-fn is_string_list(t: &Type) -> bool {
+fn string_list_type(t: &Type) -> bool {
     match t {
-        Type::List(list) => matches!(list.ty(), Type::String),
-        Type::Option(inner) => is_string_list(&inner.ty()),
+        Type::List(l) => matches!(l.ty(), Type::String),
+        Type::Option(o) => matches!(o.ty(), Type::List(l) if matches!(l.ty(), Type::String)),
         _ => false,
     }
 }
-fn parse_matches(ty: &Type, name: &str, matches: &clap::ArgMatches) -> Result<Val> {
-    if is_string_list(ty) {
-        let values = matches
-            .get_many::<String>(name)
-            .map(|values| values.cloned().map(Val::String).collect::<Vec<_>>());
-        return Ok(if matches!(ty, Type::Option(_)) {
-            Val::Option(values.map(|items| Box::new(Val::List(items))))
-        } else {
-            Val::List(values.unwrap_or_default())
-        });
+
+fn is_supported_argument_type(t: &Type) -> bool {
+    if string_list_type(t) {
+        return true;
     }
-    match matches.get_one::<String>(name) {
-        Some(value) => parse_value(ty, value),
-        None if matches!(ty, Type::Option(_)) => Ok(Val::Option(None)),
-        None => bail!("missing parameter {name}"),
+    if let Type::Option(inner) = t {
+        return !matches!(inner.ty(), Type::Option(_)) && is_supported_argument_type(&inner.ty());
     }
+    matches!(
+        t,
+        Type::String
+            | Type::Bool
+            | Type::U8
+            | Type::U16
+            | Type::U32
+            | Type::U64
+            | Type::S8
+            | Type::S16
+            | Type::S32
+            | Type::S64
+            | Type::Float32
+            | Type::Float64
+    )
 }
-fn default_text(v: &toml::Value) -> Result<String> {
+
+fn format_default_value(v: &toml::Value) -> Result<String> {
     Ok(match v {
         toml::Value::String(s) => s.clone(),
         toml::Value::Integer(_) | toml::Value::Boolean(_) | toml::Value::Float(_) => v.to_string(),
         _ => bail!("default must be a scalar"),
     })
 }
-fn parse_value(ty: &Type, text: &str) -> Result<Val> {
+
+fn parse_argument_value(ty: &Type, text: &str) -> Result<Val> {
     Ok(match ty {
-        Type::Option(inner) => Val::Option(Some(Box::new(parse_value(&inner.ty(), text)?))),
+        Type::Option(inner) => {
+            Val::Option(Some(Box::new(parse_argument_value(&inner.ty(), text)?)))
+        }
         Type::String => Val::String(text.into()),
         Type::Bool => Val::Bool(text.parse()?),
+        Type::U8 => Val::U8(text.parse()?),
+        Type::U16 => Val::U16(text.parse()?),
         Type::U32 => Val::U32(text.parse()?),
         Type::U64 => Val::U64(text.parse()?),
+        Type::S8 => Val::S8(text.parse()?),
+        Type::S16 => Val::S16(text.parse()?),
         Type::S32 => Val::S32(text.parse()?),
         Type::S64 => Val::S64(text.parse()?),
         Type::Float32 => Val::Float32(text.parse()?),
@@ -791,7 +635,8 @@ fn parse_value(ty: &Type, text: &str) -> Result<Val> {
         _ => bail!("unsupported CLI argument type"),
     })
 }
-fn to_json(v: &Val) -> Result<Json> {
+
+fn component_value_to_json(v: &Val) -> Result<Json> {
     Ok(match v {
         Val::String(s) => json!(s),
         Val::Bool(v) => json!(v),
@@ -805,21 +650,24 @@ fn to_json(v: &Val) -> Result<Json> {
         Val::S64(v) => json!(v),
         Val::Float32(v) => json!(v),
         Val::Float64(v) => json!(v),
-        Val::List(items) | Val::Tuple(items) => {
-            Json::Array(items.iter().map(to_json).collect::<Result<_>>()?)
-        }
+        Val::List(items) | Val::Tuple(items) => Json::Array(
+            items
+                .iter()
+                .map(component_value_to_json)
+                .collect::<Result<_>>()?,
+        ),
         Val::Record(fields) => Json::Object(
             fields
                 .iter()
-                .map(|(k, v)| Ok((k.clone(), to_json(v)?)))
+                .map(|(k, v)| Ok((k.clone(), component_value_to_json(v)?)))
                 .collect::<Result<_>>()?,
         ),
-        Val::Result(Ok(Some(v))) | Val::Option(Some(v)) => to_json(v)?,
+        Val::Result(Ok(Some(v))) | Val::Option(Some(v)) => component_value_to_json(v)?,
         Val::Result(Ok(None)) | Val::Option(None) => Json::Null,
         Val::Result(Err(v)) => bail!(
             "tool error: {}",
             v.as_ref()
-                .map(|v| to_json(v))
+                .map(|v| component_value_to_json(v))
                 .transpose()?
                 .unwrap_or(Json::Null)
         ),
@@ -828,257 +676,130 @@ fn to_json(v: &Val) -> Result<Json> {
 }
 
 #[cfg(test)]
-mod tests {
+mod imported_tool_tests {
     use super::*;
-    use crate::metadata::HttpRule;
 
-    #[test]
-    fn stdin_text_is_bounded_and_utf8() {
-        use std::io::Read as _;
-        assert_eq!(read_stdin_text("日本語".as_bytes()).unwrap(), "日本語");
-        assert!(
-            read_stdin_text(&b"\xff"[..])
-                .unwrap_err()
-                .to_string()
-                .contains("UTF-8")
-        );
-        let too_large = std::io::repeat(b'x').take((MAX_STDIN_BYTES + 1) as u64);
-        assert!(
-            read_stdin_text(too_large)
-                .unwrap_err()
-                .to_string()
-                .contains("8 MiB")
-        );
+    fn metadata(extra: &str) -> crate::metadata::ToolMetadata {
+        crate::metadata::ToolMetadata::parse(&format!(
+            "name = 'probe'\nversion = '1'\ndescription = 'probe'\nentrypoint = 'run'\n{extra}"
+        ))
+        .unwrap()
     }
 
-    async fn epoch_test_guest(spin: bool, limit: Duration) -> Result<()> {
-        use wasm_encoder::{
-            BlockType, CodeSection, ExportKind, ExportSection, Function, FunctionSection,
-            Instruction, Module, TypeSection,
-        };
-        let mut types = TypeSection::new();
-        types.ty().function([], []);
-        let mut functions = FunctionSection::new();
-        functions.function(0);
-        let mut exports = ExportSection::new();
-        exports.export("run", ExportKind::Func, 0);
-        let mut function = Function::new([]);
-        if spin {
-            function.instruction(&Instruction::Loop(BlockType::Empty));
-            function.instruction(&Instruction::Br(0));
-            function.instruction(&Instruction::End);
-        }
-        function.instruction(&Instruction::End);
-        let mut code = CodeSection::new();
-        code.function(&function);
-        let mut module = Module::new();
-        module
-            .section(&types)
-            .section(&functions)
-            .section(&exports)
-            .section(&code);
-        let mut config = Config::new();
-        config.epoch_interruption(true);
-        config.cranelift_opt_level(wasmtime::OptLevel::Speed);
-        let engine = Engine::new(&config)?;
-        let module = wasmtime::Module::new(&engine, module.finish())?;
-        let mut store = Store::new(&engine, ());
-        assert!(store.get_fuel().is_err(), "fuel metering must be disabled");
-        configure_epoch_deadline(&mut store);
-        execute_with_deadline(&engine, limit, async {
-            let instance = wasmtime::Instance::new_async(&mut store, &module, &[]).await?;
-            instance
-                .get_typed_func::<(), ()>(&mut store, "run")?
-                .call_async(&mut store, ())
-                .await?;
-            Ok(())
-        })
-        .await
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn epoch_deadline_stops_cpu_bound_guest_without_host_calls() {
-        let started = std::time::Instant::now();
-        let error = epoch_test_guest(true, Duration::from_millis(50))
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("tool exceeded 0.05 seconds"));
-        assert!(started.elapsed() < Duration::from_secs(2));
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn epoch_deadline_allows_completed_guest() {
-        epoch_test_guest(false, Duration::from_secs(1))
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn execution_deadline_also_stops_pending_host_calls() {
-        let engine = Engine::default();
-        let error = execute_with_deadline(
-            &engine,
-            Duration::from_millis(50),
-            std::future::pending::<Result<()>>(),
-        )
-        .await
-        .unwrap_err();
-        assert!(error.to_string().contains("tool exceeded 0.05 seconds"));
+    fn component(body: &str) -> Vec<u8> {
+        wat::parse_str(format!(
+            r#"(component
+            (core module $m (func (export "run") (result i32) {body}))
+            (core instance $i (instantiate $m))
+            (func (export "run") (result s32) (canon lift (core func $i "run")))
+        )"#
+        ))
+        .unwrap()
     }
 
     #[test]
-    fn http_grant_and_package_ceiling_are_both_required() {
-        let package = Policy {
-            http: Some(vec![HttpRule {
-                methods: vec!["GET".into()],
-                origin: "https://httpbin.org".into(),
-                paths: vec!["/get".into()],
-            }]),
-            ..Default::default()
-        };
-        let mut policy = HttpPolicy {
-            allowed: false,
-            package,
-            credential: None,
-            fixture: None,
-        };
-        let uri = "https://httpbin.org/get?q=hello".parse().unwrap();
-        assert!(!policy.permits(&http::Method::GET, &uri));
-        policy.allowed = true;
-        assert!(policy.permits(&http::Method::GET, &uri));
-        assert!(!policy.permits(&http::Method::POST, &uri));
-        for url in [
-            "https://example.com/get",
-            "https://httpbin.org.evil/get",
-            "http://httpbin.org/get",
-            "https://httpbin.org:444/get",
-            "https://httpbin.org/other",
-            "https://user@httpbin.org/get",
+    fn small_integer_arguments_reject_overflow() {
+        for (ty, valid, invalid) in [
+            (Type::U8, "255", "256"),
+            (Type::U16, "65535", "65536"),
+            (Type::S8, "-128", "-129"),
+            (Type::S16, "-32768", "-32769"),
         ] {
-            assert!(
-                !policy.permits(&http::Method::GET, &url.parse().unwrap()),
-                "{url}"
-            );
-        }
-        policy.package = Policy::default();
-        assert!(policy.permits(&http::Method::GET, &uri));
-        policy.allowed = false;
-        assert!(!policy.permits(&http::Method::GET, &uri));
-    }
-    fn brave_policy() -> HttpPolicy {
-        let scope = Policy {
-            http: Some(vec![HttpRule {
-                methods: vec!["GET".into()],
-                origin: "https://api.search.brave.com".into(),
-                paths: vec!["/res/v1/web/search".into()],
-            }]),
-            ..Default::default()
-        };
-        HttpPolicy {
-            allowed: true,
-            package: scope.clone(),
-            credential: Some(crate::credentials::Credential {
-                header: http::HeaderName::from_static("x-subscription-token"),
-                value: http::HeaderValue::from_static("test-only-secret"),
-                scope,
-            }),
-            fixture: None,
+            assert!(is_supported_argument_type(&ty));
+            assert!(parse_argument_value(&ty, valid).is_ok());
+            assert!(parse_argument_value(&ty, invalid).is_err());
         }
     }
 
     #[test]
-    fn credentials_require_both_grant_and_destination_scope() {
-        let mut policy = brave_policy();
-        let mut request = Request::builder()
-            .uri("https://api.search.brave.com/res/v1/web/search?q=hello")
-            .header("host", "evil.example")
-            .body(())
-            .unwrap();
-        policy.allowed = false;
-        assert!(policy.authorize(&mut request).is_err());
-        assert!(!request.headers().contains_key("x-subscription-token"));
-        policy.allowed = true;
-        policy.authorize(&mut request).unwrap();
-        assert_eq!(
-            request.headers()["x-subscription-token"],
-            "test-only-secret"
+    fn rejects_invalid_stdin_and_conflicting_output_modes() {
+        let bytes = component("i32.const 0");
+        assert!(LoadedTool::load(&bytes, metadata("stdin = 'missing'")).is_err());
+        assert!(
+            LoadedTool::load(
+                &bytes,
+                metadata("command_output = true\nverbatim_output = true")
+            )
+            .is_err()
         );
-        assert_eq!(request.headers()["host"], "api.search.brave.com");
-        assert!(policy.is_forbidden_header(&http::HeaderName::from_static("x-subscription-token")));
-        // Even an unrestricted component policy cannot widen the host's key scope.
-        policy.package = Policy::default();
-        for uri in [
-            "https://example.com/res/v1/web/search",
-            "http://api.search.brave.com/res/v1/web/search",
-            "https://api.search.brave.com/other",
-            "https://api.search.brave.com:444/res/v1/web/search",
-        ] {
-            let mut request = Request::builder().uri(uri).body(()).unwrap();
-            assert!(policy.authorize(&mut request).is_err());
-            assert!(!request.headers().contains_key("x-subscription-token"));
-        }
-        let mut post = Request::builder()
-            .method("POST")
-            .uri("https://api.search.brave.com/res/v1/web/search")
-            .body(())
-            .unwrap();
-        assert!(policy.authorize(&mut post).is_err());
+        assert!(LoadedTool::load(b"invalid component", metadata("")).is_err());
+        assert!(
+            LoadedTool::load(
+                &bytes,
+                metadata("command_output = true\ncli_passthrough = true")
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]
-    #[ignore = "run python3 pi-extension/setup.py first"]
-    async fn brave_component_offline() {
-        let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../pi-extension/target/brave-search.wasm");
-        let tool = Tool::load(&std::fs::read(path).unwrap()).unwrap();
-        let mut policy = brave_policy();
-        policy.fixture = Some(include_bytes!("../../brave-search-example/fixture.json"));
-        let mut wasi = WasiCtxBuilder::new();
-        wasi.allow_tcp(false)
-            .allow_udp(false)
-            .allow_ip_name_lookup(false);
-        let mut store = Store::new(
-            &tool.engine,
-            State {
-                wasi: wasi.build(),
-                http: WasiHttpCtx::new(),
-                table: ResourceTable::new(),
-                grant_roots: Vec::new(),
-                descriptor_paths: Default::default(),
-                guest_cwd: None,
-                single_files: Vec::new(),
-                files: files::Bindings::new(),
-                policy,
-                limits: StoreLimitsBuilder::new()
-                    .memory_size(64 * 1024 * 1024)
-                    .build(),
-            },
-        );
-        store.limiter(|s| &mut s.limits);
-        configure_epoch_deadline(&mut store);
-        let _ticker = EpochTicker::start(&tool.engine).unwrap();
-        let instance = tool
-            .linker
-            .instantiate_async(&mut store, &tool.component)
-            .await
+    async fn command_tools_preserve_wasi_process_exit_status() {
+        let directory = tempfile::tempdir().unwrap();
+        for status in [0, 7, 69] {
+            let bytes = wat::parse_str(format!(
+                r#"(component
+                (import "wasi:cli/exit@0.2.12" (instance $exit
+                    (export "exit-with-code" (func (param "status-code" u8)))))
+                (alias export $exit "exit-with-code" (func $exit))
+                (core func $lower (canon lower (func $exit)))
+                (core module $m
+                    (import "env" "exit" (func $exit (param i32)))
+                    (func (export "run") (result i32)
+                        i32.const {status} call $exit unreachable))
+                (core instance $env (export "exit" (func $lower)))
+                (core instance $i (instantiate $m (with "env" (instance $env))))
+                (func (export "run") (result s32) (canon lift (core func $i "run")))
+            )"#
+            ))
             .unwrap();
-        let run = instance.get_func(&mut store, "run").unwrap();
-        let mut result = [Val::Bool(false)];
-        run.call_async(
-            &mut store,
-            &[Val::String("WASI components".into())],
-            &mut result,
-        )
-        .await
-        .unwrap();
-        let value = to_json(&result[0]).unwrap();
-        assert_eq!(value[0]["title"], "Offline example result");
-        assert!(!value.to_string().contains("test-only-secret"));
-        let probe = instance.get_func(&mut store, "sandbox-probe").unwrap();
-        probe
-            .call_async(&mut store, &[], &mut result)
+            let tool = LoadedTool::load(&bytes, metadata("command_output = true")).unwrap();
+            let result = tool
+                .run(&[], &Default::default(), directory.path(), directory.path())
+                .await;
+            if status == 0 {
+                result.unwrap();
+            } else {
+                assert_eq!(
+                    result.unwrap_err().downcast_ref::<ToolExit>().unwrap().0,
+                    status
+                );
+            }
+            // Non-command interfaces must not silently turn an abrupt exit into
+            // a successful structured return value.
+            let tool = LoadedTool::load(&bytes, metadata("")).unwrap();
+            assert!(
+                tool.run(&[], &Default::default(), directory.path(), directory.path())
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn command_tools_do_not_swallow_real_traps() {
+        let tool =
+            LoadedTool::load(&component("unreachable"), metadata("command_output = true")).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let error = tool
+            .run(&[], &Default::default(), directory.path(), directory.path())
             .await
-            .unwrap();
-        assert_eq!(to_json(&result[0]).unwrap(), Json::Null);
+            .unwrap_err();
+        assert!(error.downcast_ref::<ToolExit>().is_none());
+    }
+
+    #[tokio::test]
+    async fn legacy_fuel_metadata_does_not_limit_execution() {
+        // Always terminate: an infinite-loop regression would hang once fuel is disabled.
+        let bytes = component(&format!("{} i32.const 0", "nop ".repeat(10_000)));
+        let directory = tempfile::tempdir().unwrap();
+        for legacy_setting in ["", "fuel = 0", "fuel = 1"] {
+            let tool = LoadedTool::load(&bytes, metadata(legacy_setting)).unwrap();
+            // A disabled engine has no fuel counter; this is not merely a large allowance.
+            let store = Store::new(&tool.engine, ());
+            assert!(store.get_fuel().is_err());
+            tool.run(&[], &Default::default(), directory.path(), directory.path())
+                .await
+                .unwrap();
+        }
     }
 }

@@ -55,7 +55,7 @@ fn scratch() -> Result<Scratch> {
 }
 
 fn registry(name: &str, local_catalog: bool) -> Result<Registry> {
-    let path = crate::home()?.join("python-registries.toml");
+    let path = crate::config::home()?.join("python-registries.toml");
     if local_catalog && name == "pypi" && !path.try_exists()? {
         return Ok(Registry {
             index_url: Some("https://pypi.org/simple".into()),
@@ -189,7 +189,7 @@ fn builder() -> Result<(PathBuf, PathBuf)> {
 
     // Provision the pinned host-side builder as part of the SAT command.
     // This bootstrap uses public PyPI only and does not read package registry credentials.
-    let root = crate::home()?.join(".cache/python-build-tools/componentize-py-0.25.0");
+    let root = crate::config::home()?.join(".cache/python-build-tools/componentize-py-0.25.0");
     #[cfg(windows)]
     let exe = root.join("Scripts/componentize-py.exe");
     #[cfg(not(windows))]
@@ -343,18 +343,14 @@ fn cache_key(
     format!("{:x}", hash.finalize())
 }
 
-pub fn build(requirements: &[String], name: &str, registry_name: &str) -> Result<Vec<u8>> {
-    build_with_packages(requirements, name, registry_name, None)
-}
-
-pub fn build_with_packages(
+pub fn build(
     requirements: &[String],
     name: &str,
     registry_name: &str,
     packages_dir: Option<&Path>,
-) -> Result<Vec<u8>> {
+) -> Result<(Vec<u8>, crate::metadata::ToolMetadata)> {
     ensure!(
-        crate::metadata::valid_name(name),
+        crate::metadata::valid_name(name) && !crate::metadata::RESERVED.contains(&name),
         "invalid Python environment name"
     );
     ensure!(!requirements.is_empty(), "provide at least one requirement");
@@ -435,7 +431,7 @@ pub fn build_with_packages(
     }
 
     let wheels_hash = wheel_fingerprint(&wheels)?;
-    let cache = crate::home()?.join(".cache/python-venv");
+    let cache = crate::config::home()?.join(".cache/python-venv");
     fs::create_dir_all(&cache)?;
     let key = cache_key(
         &normalized_requirements,
@@ -446,12 +442,19 @@ pub fn build_with_packages(
         packages.is_some(),
     );
     let cached = cache.join(format!("{key}.wasm"));
-    if let Ok(bytes) = fs::read(&cached) {
-        if let Ok(tool) = crate::runtime::Tool::load(&bytes) {
-            if tool.package.tool.name == name {
-                return Ok(bytes);
-            }
-        }
+    let metadata = crate::metadata::ToolMetadata::parse(&format!(
+        "name = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"Python environment built for WASI.\"\nentrypoint = \"run\"\nexactly_one_of = [\"code\", \"script\"]\n\n[[arguments]]\nname = \"script\"\nhelp = \"Python file to execute (requires a read grant).\"\n\n[options.code]\nshort = \"c\"\nhelp = \"Python code to execute.\"\n"
+    ))?;
+    let compilation_cache = crate::config::home()?.join(".cache");
+    if let Ok(bytes) = fs::read(&cached)
+        && crate::runtime::LoadedTool::load_with_cache(
+            &bytes,
+            metadata.clone(),
+            Some(&compilation_cache),
+        )
+        .is_ok()
+    {
+        return Ok((bytes, metadata));
     }
 
     let mut install = Command::new(if cfg!(windows) { "python" } else { "python3" });
@@ -521,9 +524,6 @@ pub fn build_with_packages(
         work.join("wit/world.wit"),
         include_str!("../../python-example/wit/world.wit"),
     )?;
-    let metadata = format!(
-        "name = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"Python environment built for WASI.\"\nentrypoint = \"run\"\nexactly_one_of = [\"code\", \"script\"]\n\n[[arguments]]\nname = \"script\"\nhelp = \"Python file to execute (requires a read grant).\"\n\n[options.code]\nshort = \"c\"\nhelp = \"Python code to execute.\"\n"
-    );
     let raw = root.0.join("python.raw.wasm");
     let mut command = Command::new(componentizer);
     command
@@ -544,13 +544,11 @@ pub fn build_with_packages(
         ])
         .arg(&raw);
     run(&mut command, "WASI Python componentization")?;
-    let bytes = crate::metadata::embed(
-        fs::read(raw)?,
-        &metadata,
-        Some(include_str!("../../python-example/policy.toml")),
-    )?;
-    crate::runtime::Tool::load(&bytes)
+    let bytes = fs::read(raw)?;
+    crate::runtime::LoadedTool::load_with_cache(&bytes, metadata.clone(), Some(&compilation_cache))
         .context("generated Python component failed SAT validation")?;
-    fs::write(cached, &bytes).context("cache built Python environment")?;
-    Ok(bytes)
+    let mut output = tempfile::NamedTempFile::new_in(&cache)?;
+    std::io::Write::write_all(&mut output, &bytes)?;
+    output.persist(cached)?;
+    Ok((bytes, metadata))
 }

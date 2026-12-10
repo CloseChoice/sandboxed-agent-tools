@@ -31,7 +31,7 @@ component during registration and caches the result for later runs.
 ```sh
 cargo build --release --locked --manifest-path sat/Cargo.toml
 sat/target/release/sat python-venv install 'pandas==3.1.2' --packages-dir "$PWD/packages" --name pandas-demo
-sat/target/release/sat pandas-demo /smoke.py --read "$PWD/packages/pandas/3.1.2/smoke.py::/smoke.py"
+sat/target/release/sat pandas-demo /smoke.py -- --read "$PWD/packages/pandas/3.1.2/smoke.py::/smoke.py"
 ```
 
 The port targets single-threaded WASI. NumPy uses its bundled linear algebra

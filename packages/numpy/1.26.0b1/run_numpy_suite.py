@@ -33,7 +33,7 @@ print(json.dumps([numpy.__version__, numpy.version.git_revision]))
     runtime = args.work / "runtime"
     runtime.mkdir()
     cmd, env = sat_command(args)
-    output = subprocess.check_output(cmd + [args.env, "-c", export, "--read-write",
+    output = subprocess.check_output(cmd + [args.env, "-c", export, "--", "--write",
                                             f"{runtime}::/export"], env=env, text=True)
     version, revision = json.loads(output.strip())
     tag = "v" + version
@@ -83,9 +83,9 @@ def attempt(args, scratch, module, remaining):
         (scratch / "remaining.txt").write_text("\n".join(remaining) + "\n")
     guest = HERE / "pytest_guest.py"
     code = f"targets={[module]!r}\nexec(compile(open('/runner.py','rb').read(),'/runner.py','exec'))"
-    flags = [args.env, "-c", code, "--read", f"{guest}::/runner.py",
+    flags = [args.env, "-c", code, "--", "--read", f"{guest}::/runner.py",
              "--read", f"{args.work / 'runtime'}::/1", "--read", f"{args.source}::/upstream",
-             "--read-write", f"{scratch}::/scratch"]
+             "--write", f"{scratch}::/scratch"]
     cmd, env = sat_command(args)
     started = time.monotonic()
     with (scratch / "sat.txt").open("w") as out:
