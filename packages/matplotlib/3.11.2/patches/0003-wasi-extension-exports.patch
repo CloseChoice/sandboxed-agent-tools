@@ -1,0 +1,17 @@
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -134,9 +134,13 @@
+ ])
+ 
+ foreach ext, kwargs : extension_data
++  wasi_link_flags = []
++  if host_machine.system() == 'wasi'
++    wasi_link_flags = ['-Wl,--no-export-dynamic', '-Wl,--export=PyInit_@0@'.format(ext)]
++  endif
+   additions = {
+     'cpp_args': [new_preprocessor] + kwargs.get('cpp_args', []),
+-    'link_args': [vflag] + kwargs.get('link_args', []),
++    'link_args': [vflag] + kwargs.get('link_args', []) + wasi_link_flags,
+     'link_depends': [mapfile] + kwargs.get('link_depends', []),
+   }
+   py3.extension_module(

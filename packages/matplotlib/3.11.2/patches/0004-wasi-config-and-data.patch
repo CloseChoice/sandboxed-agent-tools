@@ -1,0 +1,38 @@
+--- a/lib/matplotlib/__init__.py
++++ b/lib/matplotlib/__init__.py
+@@ -247,7 +247,13 @@
+ 
+     # Quickfix to ensure Microsoft Visual C++ redistributable
+     # DLLs are loaded before importing kiwisolver
+-    from . import ft2font  # noqa: F401
++    if sys.platform == "wasi":
++        ft2font = importlib.import_module(".ft2font", __name__)
++        # A missing dunder attribute must raise AttributeError in CPython.
++        # The C++ deprecation hook throws, which traps in the WASI build.
++        del ft2font.__getattr__
++    else:
++        from . import ft2font  # noqa: F401
+ 
+     for modname, minver in [
+             ("cycler", "0.10"),
+@@ -586,6 +592,8 @@
+     try:
+         tmpdir = tempfile.mkdtemp(prefix="matplotlib-")
+     except OSError as exc:
++        if sys.platform == "wasi":
++            return get_data_path()
+         raise OSError(
+             f"Matplotlib requires access to a writable cache directory, but there "
+             f"was an issue with {issue_msg}, and a temporary "
+@@ -634,9 +642,10 @@
+     return _get_config_or_cache_dir(_get_xdg_cache_dir)
+ 
+ 
+-@_logged_cached('matplotlib data path: %s')
+ def get_data_path():
+     """Return the path to Matplotlib data."""
++    if sys.platform == "wasi" and "MATPLOTLIBDATA" in os.environ:
++        return os.environ["MATPLOTLIBDATA"]
+     return str(Path(__file__).with_name("mpl-data"))
+ 
+ 
