@@ -1,0 +1,8 @@
+/src/numpy/
+/catalog/
+/test-results/
+/test-registry/
+/.venv/
+/*.wasm
+/*.wasm.sha256
+/.componentizer/

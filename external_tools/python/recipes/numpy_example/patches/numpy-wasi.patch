@@ -1,0 +1,195 @@
+diff --git a/numpy/_core/include/numpy/npy_3kcompat.h b/numpy/_core/include/numpy/npy_3kcompat.h
+index e8b6ce8..2d4da5a 100644
+--- a/numpy/_core/include/numpy/npy_3kcompat.h
++++ b/numpy/_core/include/numpy/npy_3kcompat.h
+@@ -62,6 +62,16 @@ extern _invalid_parameter_handler _Py_silent_invalid_parameter_handler;
+  * PyFile_* compatibility
+  */
+ 
++/*
++ * WASI has no dup(). The FILE* borrows the Python file's descriptor there, so
++ * it is flushed instead of closed; its small stdio buffer is not reclaimed.
++ */
++#ifdef __wasi__
++#define npy_fclose_dup(handle) fflush(handle)
++#else
++#define npy_fclose_dup(handle) fclose(handle)
++#endif
++
+ /*
+  * Get a FILE* handle to the file represented by the Python object
+  */
+@@ -93,7 +103,11 @@ npy_PyFile_Dup2(PyObject *file, char *mode, npy_off_t *orig_pos)
+     if (os == NULL) {
+         return NULL;
+     }
++#ifdef __wasi__
++    ret = PyLong_FromLong(fd);
++#else
+     ret = PyObject_CallMethod(os, "dup", "i", fd);
++#endif
+     if (ret == NULL) {
+         Py_DECREF(os);
+         return NULL;
+@@ -121,7 +135,11 @@ npy_PyFile_Dup2(PyObject *file, char *mode, npy_off_t *orig_pos)
+     handle = fdopen(fd2, mode);
+ #endif
+     if (handle == NULL) {
++#ifdef __wasi__
++        ret = Py_NewRef(Py_None);
++#else
+         ret = PyObject_CallMethod(os, "close", "i", fd2);
++#endif
+         Py_DECREF(os);
+         if (ret == NULL) {
+             PyErr_WriteUnraisable(NULL);
+@@ -141,14 +159,14 @@ npy_PyFile_Dup2(PyObject *file, char *mode, npy_off_t *orig_pos)
+         /* The io module is needed to determine if buffering is used */
+         io = PyImport_ImportModule("io");
+         if (io == NULL) {
+-            fclose(handle);
++            npy_fclose_dup(handle);
+             return NULL;
+         }
+         /* File object instances of RawIOBase are unbuffered */
+         io_raw = PyObject_GetAttrString(io, "RawIOBase");
+         Py_DECREF(io);
+         if (io_raw == NULL) {
+-            fclose(handle);
++            npy_fclose_dup(handle);
+             return NULL;
+         }
+         unbuf = PyObject_IsInstance(file, io_raw);
+@@ -159,7 +177,7 @@ npy_PyFile_Dup2(PyObject *file, char *mode, npy_off_t *orig_pos)
+         }
+         else {
+             PyErr_SetString(PyExc_IOError, "obtaining file position failed");
+-            fclose(handle);
++            npy_fclose_dup(handle);
+             return NULL;
+         }
+     }
+@@ -167,18 +185,18 @@ npy_PyFile_Dup2(PyObject *file, char *mode, npy_off_t *orig_pos)
+     /* Seek raw handle to the Python-side position */
+     ret = PyObject_CallMethod(file, "tell", "");
+     if (ret == NULL) {
+-        fclose(handle);
++        npy_fclose_dup(handle);
+         return NULL;
+     }
+     pos = PyLong_AsLongLong(ret);
+     Py_DECREF(ret);
+     if (PyErr_Occurred()) {
+-        fclose(handle);
++        npy_fclose_dup(handle);
+         return NULL;
+     }
+     if (npy_fseek(handle, pos, SEEK_SET) == -1) {
+         PyErr_SetString(PyExc_IOError, "seeking file failed");
+-        fclose(handle);
++        npy_fclose_dup(handle);
+         return NULL;
+     }
+     return handle;
+@@ -197,7 +215,7 @@ npy_PyFile_DupClose2(PyObject *file, FILE* handle, npy_off_t orig_pos)
+     position = npy_ftell(handle);
+ 
+     /* Close the FILE* handle */
+-    fclose(handle);
++    npy_fclose_dup(handle);
+ 
+     /*
+      * Restore original file handle position, in order to not confuse
+diff --git a/numpy/_core/src/multiarray/_multiarray_tests.c.src b/numpy/_core/src/multiarray/_multiarray_tests.c.src
+index fc919f8..ac2c3b6 100644
+--- a/numpy/_core/src/multiarray/_multiarray_tests.c.src
++++ b/numpy/_core/src/multiarray/_multiarray_tests.c.src
+@@ -2458,7 +2458,7 @@ static PyMethodDef Multiarray_TestsMethods[] = {
+ /**end repeat**/
+     {"format_float_OSprintf_g",
+         (PyCFunction)printf_float_g,
+-        METH_VARARGS , NULL},
++        METH_VARARGS | METH_KEYWORDS, NULL},
+     {"get_struct_alignments",
+         get_struct_alignments,
+         METH_VARARGS, NULL},
+diff --git a/numpy/_core/src/multiarray/array_converter.c b/numpy/_core/src/multiarray/array_converter.c
+index 4242995..ee260c4 100644
+--- a/numpy/_core/src/multiarray/array_converter.c
++++ b/numpy/_core/src/multiarray/array_converter.c
+@@ -129,7 +129,8 @@ array_converter_new(
+ 
+ 
+ static PyObject *
+-array_converter_get_scalar_input(PyArrayArrayConverterObject *self)
++array_converter_get_scalar_input(PyArrayArrayConverterObject *self,
++        void *NPY_UNUSED(ignored))
+ {
+     PyObject *ret = PyTuple_New(self->narrs);
+     if (ret == NULL) {
+diff --git a/numpy/_core/src/multiarray/array_method.c b/numpy/_core/src/multiarray/array_method.c
+index 22fd871..b2a974b 100644
+--- a/numpy/_core/src/multiarray/array_method.c
++++ b/numpy/_core/src/multiarray/array_method.c
+@@ -971,7 +971,8 @@ PyMethodDef boundarraymethod_methods[] = {
+ 
+ 
+ static PyObject *
+-boundarraymethod__supports_unaligned(PyBoundArrayMethodObject *self)
++boundarraymethod__supports_unaligned(PyBoundArrayMethodObject *self,
++        void *NPY_UNUSED(ignored))
+ {
+     return PyBool_FromLong(self->method->flags & NPY_METH_SUPPORTS_UNALIGNED);
+ }
+diff --git a/numpy/_core/src/multiarray/getset.c b/numpy/_core/src/multiarray/getset.c
+index 3c4fe5c..ce39c89 100644
+--- a/numpy/_core/src/multiarray/getset.c
++++ b/numpy/_core/src/multiarray/getset.c
+@@ -385,7 +385,7 @@ array_descr_set_internal(PyArrayObject *self, PyObject *arg)
+ }
+ 
+ static int
+-array_descr_set(PyArrayObject *self, PyObject *arg)
++array_descr_set(PyArrayObject *self, PyObject *arg, void *NPY_UNUSED(ignored))
+ {
+     if (arg == NULL) {
+         PyErr_SetString(PyExc_AttributeError,
+diff --git a/numpy/_core/src/multiarray/multiarraymodule.c b/numpy/_core/src/multiarray/multiarraymodule.c
+index 543c197..f2cfa2a 100644
+--- a/numpy/_core/src/multiarray/multiarraymodule.c
++++ b/numpy/_core/src/multiarray/multiarraymodule.c
+@@ -4791,7 +4791,7 @@ static struct PyMethodDef array_module_methods[] = {
+     {"_discover_array_parameters", (PyCFunction)_discover_array_parameters,
+         METH_FASTCALL | METH_KEYWORDS, NULL},
+     {"_get_castingimpl",  (PyCFunction)_get_castingimpl,
+-        METH_VARARGS | METH_KEYWORDS, NULL},
++        METH_VARARGS, NULL},
+     {"_is_view_safe_cast",  (PyCFunction)_is_view_safe_cast,
+         METH_FASTCALL, NULL},
+     {"_load_from_filelike", (PyCFunction)_load_from_filelike,
+diff --git a/numpy/_core/src/multiarray/scalartypes.c.src b/numpy/_core/src/multiarray/scalartypes.c.src
+index c56563b..ed206cd 100644
+--- a/numpy/_core/src/multiarray/scalartypes.c.src
++++ b/numpy/_core/src/multiarray/scalartypes.c.src
+@@ -2125,7 +2125,7 @@ gentype_@name@(PyObject *self, PyObject *args)
+ /**end repeat**/
+ 
+ static PyObject *
+-gentype___copy__(PyObject *self)
++gentype___copy__(PyObject *self, PyObject *NPY_UNUSED(ignored))
+ {
+     // scalars are immutable, so we can return a new reference
+     // the only exceptions are scalars with void dtype
+diff --git a/numpy/_core/src/umath/_scaled_float_dtype.c b/numpy/_core/src/umath/_scaled_float_dtype.c
+index 33f7510..5ccbecd 100644
+--- a/numpy/_core/src/umath/_scaled_float_dtype.c
++++ b/numpy/_core/src/umath/_scaled_float_dtype.c
+@@ -189,7 +189,7 @@ sfloat_get_scaling(PyArray_SFloatDescr *self, PyObject *NPY_UNUSED(args))
+ 
+ 
+ static PyObject *
+-sfloat___reduce__(PyArray_SFloatDescr *self)
++sfloat___reduce__(PyArray_SFloatDescr *self, PyObject *NPY_UNUSED(ignored))
+ {
+     return Py_BuildValue("(O(d))", Py_TYPE(self), self->scaling);
+ }
