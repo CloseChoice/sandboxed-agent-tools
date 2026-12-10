@@ -25,10 +25,13 @@ NumPy and pandas contain compiled WASI extensions. The other two packages
 embed their upstream universal wheels unchanged, including the timezone data.
 Use `--source /path/to/distribution` to reuse a downloaded sdist or wheel.
 
+Use a release build of SAT for the first install. Wasmtime compiles the pandas
+component during registration and caches the result for later runs.
+
 ```sh
-cargo build --locked --manifest-path sat/Cargo.toml
-sat/target/debug/sat python-venv install 'pandas==3.1.2' --packages-dir "$PWD/packages" --name pandas-demo
-sat/target/debug/sat pandas-demo /smoke.py --read "$PWD/packages/pandas/3.1.2/smoke.py::/smoke.py"
+cargo build --release --locked --manifest-path sat/Cargo.toml
+sat/target/release/sat python-venv install 'pandas==3.1.2' --packages-dir "$PWD/packages" --name pandas-demo
+sat/target/release/sat pandas-demo /smoke.py --read "$PWD/packages/pandas/3.1.2/smoke.py::/smoke.py"
 ```
 
 The port targets single-threaded WASI. NumPy uses its bundled linear algebra
