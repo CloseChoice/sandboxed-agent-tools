@@ -1,0 +1,16 @@
+--- a/pandas/conftest.py
++++ b/pandas/conftest.py
+@@ -120,7 +120,12 @@
+ 
+ 
+ def pytest_sessionstart(session):
+-    import doctest
++    try:
++        import doctest
++    except ModuleNotFoundError as e:
++        if e.name != "doctest":
++            raise
++        return
+     import inspect
+ 
+     # https://github.com/pandas-dev/pandas/pull/62988
