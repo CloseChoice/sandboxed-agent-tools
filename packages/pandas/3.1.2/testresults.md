@@ -22,6 +22,20 @@ Each group had an independent 75-second deadline.
 
 [Group results and raw logs](../../../sat/target/recipe-runs/pandas-3.1.2/shards.md)
 
+Splitting the five unfinished groups into 98 smaller groups yielded
+**54,452 passed, 246 failed, 11,436 skipped, 472 xfailed and 59 errors**
+across the groups that printed summaries. The PyTables tests lacked the
+optional `tables` dependency.
+
+After adding `ast.unparse` to the guest's build-time initialization, the
+22 frame groups and the timed-out datetime arithmetic file finished with
+**25,945 passed, 17 failed, 2,095 skipped, 47 xfailed and 2 collection
+errors**. The frame API and Arrow interface files still could not import
+`pydoc` and `ctypes`, respectively. The datetime file passed 11,687 tests.
+
+[Smaller groups](../../../sat/target/recipe-runs/pandas-3.1.2/retry-depth2/shards.md) ·
+[Frame and datetime retry](../../../sat/target/recipe-runs/pandas-3.1.2/retry-ast/shards.md)
+
 [Install](../../../sat/target/recipe-runs/pandas-3.1.2/install-offline.log) ·
 [Collection result](../../../sat/target/recipe-runs/pandas-3.1.2/run.V7Su9cko/pytest-output.txt) ·
 [Full retry](../../../sat/target/recipe-runs/pandas-3.1.2/run.2qxSOJrg/pytest-output.txt) ·

@@ -7,6 +7,7 @@ import traceback
 # is exercised through WASI in test_stdlib.py; importing alone is insufficient
 # for modules with lazy dependencies.
 import argparse
+import ast
 import collections
 import csv
 import datetime
@@ -26,6 +27,7 @@ import socket
 import sqlite3
 import statistics
 import sys
+import sysconfig
 import tarfile
 import tomllib
 import zipfile
@@ -35,6 +37,11 @@ import _strptime
 import encodings.cp437
 import gzip
 import locale
+
+# pytest uses ast.unparse() to label test parameters. Load its lazy helper
+# while the build-time standard library is still mounted.
+ast.unparse(ast.parse("0"))
+sysconfig.get_config_var("Py_GIL_DISABLED")
 
 import wit_world
 from componentize_py_types import Err
