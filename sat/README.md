@@ -268,8 +268,10 @@ versions SAT may fetch as universal wheels, one per line. A purely Python packag
 needs only an entry there. The installer evaluates dependency markers for the WASI
 guest. If several local versions match a dependency, pin the desired version.
 
+For pandas 3.1.2, build four separate artifacts using the [pandas recipes](../packages/pandas/3.1.2/BUILD.md). Installing the pandas pin resolves NumPy, python-dateutil and tzdata from the local folder.
+
 The local artifact is a data-only Wasm module with a `sat.python.wheel.v1` custom
-section holding a `cp314-cp314-wasm32_wasi` wheel. The environment builder links
+section holding a `cp314-cp314-wasm32_wasi` wheel or a universal Python wheel. The environment builder links
 the packaged extensions into a shared interpreter and snapshots Python sources
 and package data for lazy imports. Once generated, the local folder can be copied
 to another machine running the same builder. Rebuild the artifact with

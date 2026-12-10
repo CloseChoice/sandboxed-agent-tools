@@ -58,6 +58,24 @@ def unpack_artifact(artifact, wheel):
             shutil.copyfileobj(stream, target)
 
 
+def local_wheel(artifact, wheels, name, version):
+    stem = f"{name.replace('-', '_')}-{version}"
+    wheel = wheels / f"{stem}-{TARGET}.whl"
+    unpack_artifact(artifact, wheel)
+    with zipfile.ZipFile(wheel) as archive:
+        info = BytesParser().parsebytes(archive.read(f"{stem}.dist-info/WHEEL"))
+    if info["Root-Is-Purelib"].lower() != "true":
+        return wheel, True
+    tags = set(info.get_all("Tag", []))
+    if tags == {"py3-none-any"}:
+        tag = "py3-none-any"
+    elif tags == {"py2-none-any", "py3-none-any"}:
+        tag = "py2.py3-none-any"
+    else:
+        raise ValueError(f"unsupported pure Python wheel tags: {tags}")
+    return wheel.rename(wheels / f"{stem}-{tag}.whl"), False
+
+
 def metadata(wheel, name, version, native):
     project, release, _, tags = parse_wheel_filename(wheel.name)
     if (project, release) != (name, version):
@@ -145,9 +163,9 @@ def stage(folder, wheels, requested):
             raise ValueError(f"conflicting dependencies for {name}")
         if name not in dependencies:
             if version in local:
-                wheel = wheels / f"{name.replace('-', '_')}-{version}-{TARGET}.whl"
-                unpack_artifact(local[version], wheel)
+                wheel, native = local_wheel(local[version], wheels, name, version)
             else:
+                native = False
                 before = set(wheels.iterdir())
                 subprocess.run([sys.executable, "-I", "-m", "pip", "--isolated", "download",
                                 "--no-deps", "--only-binary=:all:", "--platform", "any",
@@ -156,7 +174,7 @@ def stage(folder, wheels, requested):
                                 *[arg for url in os.environ["SAT_WHEEL_EXTRA"].splitlines()
                                   for arg in ("--extra-index-url", url)], f"{name}=={version}"], check=True)
                 wheel, = set(wheels.iterdir()) - before
-            dependencies[name] = metadata(wheel, name, version, version in local)
+            dependencies[name] = metadata(wheel, name, version, native)
         for extra in {""} | requirement.extras:
             if (name, extra) in expanded:
                 continue

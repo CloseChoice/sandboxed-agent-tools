@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tarfile
 import tempfile
+import zipfile
 import unittest
 from unittest.mock import patch
 
@@ -38,6 +39,39 @@ class LocalPackages(unittest.TestCase):
                           f'requires={requires!r}\n')
         build.build(recipe, source)
         return folder / "package.wasm"
+
+    def test_universal_local_packages(self):
+        for name, tags, filename_tag in [
+            ("modern", ["py3-none-any"], "py3-none-any"),
+            ("universal", ["py2-none-any", "py3-none-any"], "py2.py3-none-any"),
+        ]:
+            folder = self.root / name / "1.0"
+            folder.mkdir(parents=True)
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as archive:
+                dist = f"{name}-1.0.dist-info"
+                archive.writestr(dist + "/METADATA", f"Name: {name}\nVersion: 1.0\n")
+                info = "Root-Is-Purelib: true\n" + "".join(f"Tag: {tag}\n" for tag in tags)
+                archive.writestr(dist + "/WHEEL", info)
+            artifact = folder / "package.wasm"
+            build.write_package(artifact, data.getvalue())
+            with patch.object(local_wheels.subprocess, "run", side_effect=AssertionError):
+                local_wheels.stage(self.root, self.wheels, [f"{name}==1.0"])
+            self.assertEqual((self.wheels / f"{name}-1.0-{filename_tag}.whl").read_bytes(), data.getvalue())
+            self.assertEqual((folder / "package.wasm.sha256").read_text().strip(),
+                             hashlib.sha256(artifact.read_bytes()).hexdigest())
+
+    def test_universal_artifact_rejects_native_extension(self):
+        folder = self.root / "example" / "1.0"
+        folder.mkdir(parents=True)
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            archive.writestr("example-1.0.dist-info/METADATA", "Name: example\nVersion: 1.0\n")
+            archive.writestr("example-1.0.dist-info/WHEEL", "Root-Is-Purelib: true\nTag: py3-none-any\n")
+            archive.writestr("example/native.so", b"\0asm\x01\0\0\0")
+        build.write_package(folder / "package.wasm", data.getvalue())
+        with self.assertRaisesRegex(ValueError, "expected a WASI extension"):
+            local_wheels.stage(self.root, self.wheels, ["example==1.0"])
 
     def test_graph_uses_guest_markers_and_prefers_local_artifacts(self):
         self.artifact("first", ["second>=1", 'missing; sys_platform == "win32"'])

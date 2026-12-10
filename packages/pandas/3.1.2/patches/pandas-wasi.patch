@@ -1,0 +1,170 @@
+--- a/pandas/meson.build
++++ b/pandas/meson.build
+@@ -1,22 +1,4 @@
+-incdir_numpy = run_command(
+-    py,
+-    [
+-        '-c',
+-        '''
+-import os
+-import numpy as np
+-try:
+-    # Check if include directory is inside the pandas dir
+-    # e.g. a venv created inside the pandas dir
+-    # If so, convert it to a relative path
+-    incdir = os.path.relpath(np.get_include())
+-except Exception:
+-    incdir = np.get_include()
+-print(incdir)
+-     ''',
+-    ],
+-    check: true,
+-).stdout().strip()
++incdir_numpy = meson.get_external_property('numpy_include')
+ 
+ inc_np = include_directories(incdir_numpy)
+ inc_pd = include_directories('_libs/include')
+--- a/pandas/errors/__init__.py
++++ b/pandas/errors/__init__.py
+@@ -5,7 +5,6 @@
+ from __future__ import annotations
+ 
+ import abc
+-import ctypes
+ 
+ from pandas._config.config import OptionError
+ 
+@@ -824,6 +823,8 @@
+ 
+     def __init__(self, message: str) -> None:
+         # attr only exists on Windows, so typing fails on other platforms
++        import ctypes
++
+         message += f" ({ctypes.WinError()})"  # type: ignore[attr-defined]
+         super().__init__(message)
+ 
+--- a/pandas/core/interchange/from_dataframe.py
++++ b/pandas/core/interchange/from_dataframe.py
+@@ -1,6 +1,5 @@
+ from __future__ import annotations
+ 
+-import ctypes
+ import re
+ from typing import (
+     Any,
+@@ -507,6 +506,8 @@
+     # TODO: No DLPack yet, so need to construct a new ndarray from the data pointer
+     # and size in the buffer plus the dtype on the column. Use DLPack as NumPy supports
+     # it since https://github.com/numpy/numpy/pull/19083
++    import ctypes
++
+     ctypes_type = np.ctypeslib.as_ctypes_type(column_dtype)
+ 
+     if bit_width == 1:
+--- a/pandas/io/common.py
++++ b/pandas/io/common.py
+@@ -26,8 +26,8 @@
+     TextIOWrapper,
+     UnsupportedOperation,
+ )
+-import mmap
+ import os
++import sys
+ from pathlib import Path
+ import re
+ import tarfile
+@@ -51,6 +51,12 @@
+ )
+ import warnings
+ import zipfile
++
++if sys.platform == 'wasi':
++    _MMAP_TYPES = ()
++else:
++    import mmap
++    _MMAP_TYPES = (mmap.mmap,)
+ 
+ from pandas._typing import (
+     BaseBuffer,
+@@ -486,7 +492,7 @@
+             "storage_options passed with file object or non-fsspec file path"
+         )
+ 
+-    if isinstance(filepath_or_buffer, (str, bytes, mmap.mmap)):
++    if isinstance(filepath_or_buffer, (str, bytes, *_MMAP_TYPES)):
+         return IOArgs(
+             filepath_or_buffer=_expand_user(filepath_or_buffer),
+             encoding=encoding,
+@@ -1229,6 +1235,9 @@
+     if not memory_map:
+         return handle, memory_map, handles
+ 
++    if not _MMAP_TYPES:
++        raise NotImplementedError('memory_map=True requires mmap, unavailable on WASI')
++
+     # mmap used by only read_csv
+     handle = cast("ReadCsvBuffer[bytes]", handle)
+ 
+@@ -1304,7 +1313,7 @@
+     # GH#52252 buffers without a "mode" attribute that are not covered by the
+     # classes above, e.g. mmap.mmap and botocore's StreamingBody, which is an
+     # IOBase subclass without being a Raw/BufferedIOBase subclass.
+-    return isinstance(handle, (mmap.mmap, IOBase))
++    return isinstance(handle, (IOBase, *_MMAP_TYPES))
+ 
+ 
+ @functools.lru_cache
+--- a/pandas/io/parsers/readers.py
++++ b/pandas/io/parsers/readers.py
+@@ -15,7 +15,6 @@
+ import contextlib
+ import csv
+ import io
+-import mmap
+ import os
+ import queue
+ import sys
+@@ -447,6 +446,8 @@
+         return 1
+     if max_threads is not None:
+         return max_threads
++    if sys.platform == 'wasi':
++        return 1
+     n_workers = min(os.cpu_count() or 1, _MAX_DEFAULT_WORKERS)
+     # os.cpu_count() counts the machine's CPUs, not the ones this process may
+     # use, so it alone would put _MAX_DEFAULT_WORKERS parse threads on a
+@@ -1090,6 +1091,8 @@
+     # instead of having each thread open/seek/read its own copy.  mmap dups
+     # the file descriptor, so the file object can be closed right away.  Map it
+     # last, so that every path out of here runs the close below.  GH#66259
++    import mmap
++
+     with open(filepath, "rb") as fh:
+         mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+     try:
+--- a/pandas/io/excel/_openpyxl.py
++++ b/pandas/io/excel/_openpyxl.py
+@@ -1,6 +1,5 @@
+ from __future__ import annotations
+ 
+-import mmap
+ from typing import (
+     TYPE_CHECKING,
+     Any,
+@@ -10,6 +9,7 @@
+ 
+ from pandas.compat._optional import import_optional_dependency
+ 
++from pandas.io.common import _MMAP_TYPES
+ from pandas.io.excel._base import (
+     BaseExcelReader,
+     ExcelWriter,
+@@ -107,7 +107,7 @@
+         Save workbook to disk.
+         """
+         self.book.save(self._handles.handle)
+-        if "r+" in self._mode and not isinstance(self._handles.handle, mmap.mmap):
++        if "r+" in self._mode and not isinstance(self._handles.handle, _MMAP_TYPES):
+             # truncate file to the written content
+             self._handles.handle.truncate()
+ 
