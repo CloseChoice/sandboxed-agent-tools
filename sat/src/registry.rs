@@ -440,6 +440,14 @@ fn publish_tool(
 }
 
 pub fn unregister(name: &str, home: &Path, cwd: &Path) -> Result<()> {
+    unregister_tool(name, home, cwd, false)
+}
+
+pub fn unregister_python_venv(name: &str, home: &Path, cwd: &Path) -> Result<()> {
+    unregister_tool(name, home, cwd, true)
+}
+
+fn unregister_tool(name: &str, home: &Path, cwd: &Path, python_venv_only: bool) -> Result<()> {
     let dir = registered_tool_directory(home, name)?;
     let paths = [home.join("config.toml"), config::project_config(cwd)];
     let mut changes = vec![];
@@ -452,6 +460,21 @@ pub fn unregister(name: &str, home: &Path, cwd: &Path) -> Result<()> {
     let temporary = tempfile::tempdir_in(home.join("tools"))?;
     let backup = temporary.path().join("tool");
     fs::rename(&dir, &backup)?;
+    if python_venv_only {
+        // Earlier Python environments used the same description in their manifests.
+        let validate = || -> Result<()> {
+            let metadata = ToolMetadata::parse(&fs::read_to_string(backup.join("tool.toml"))?)?;
+            ensure!(
+                metadata.name == name && metadata.description == crate::python_venv::DESCRIPTION,
+                "{name} is not a SAT Python environment"
+            );
+            Ok(())
+        };
+        if let Err(error) = validate() {
+            fs::rename(&backup, &dir)?;
+            return Err(error);
+        }
+    }
     for (i, (path, _, c)) in changes.iter().enumerate() {
         if let Err(e) = config::save(path, c) {
             for (path, bytes, _) in changes.iter().take(i) {

@@ -1,5 +1,7 @@
 # Build a SAT Python environment
 
+See [recipe authoring instructions](instructions.md) to add a package.
+
 For the local package folder, build the NumPy artifact once from the repository root.
 The recipe verifies a pinned upstream WASI port containing NumPy 1.26.0b1's CPython
 3.14 extensions. The other example package, idna 3.10, comes from a pure-Python wheel.

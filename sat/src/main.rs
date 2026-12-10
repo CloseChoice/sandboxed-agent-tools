@@ -85,6 +85,12 @@ async fn run() -> Result<()> {
             registry::register_generated(&bytes, &metadata, replace, &home, &cwd)?;
             println!("Installed {} {}", metadata.name, metadata.version);
         }
+        Action::PythonVenv {
+            command: PythonVenvAction::Remove { name },
+        } => {
+            registry::unregister_python_venv(&name, &home, &cwd)?;
+            println!("Removed Python environment {name}");
+        }
         Action::Dashboard {
             command,
             port,

@@ -94,6 +94,7 @@ fn registry(name: &str, local_catalog: bool) -> Result<Registry> {
 }
 
 const COMPONENTIZE_PY_VERSION: &str = "0.25.0";
+pub(crate) const DESCRIPTION: &str = "Python environment built for WASI.";
 
 fn python() -> &'static str {
     if cfg!(windows) { "python" } else { "python3" }
@@ -443,7 +444,7 @@ pub fn build(
     );
     let cached = cache.join(format!("{key}.wasm"));
     let metadata = crate::metadata::ToolMetadata::parse(&format!(
-        "name = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"Python environment built for WASI.\"\nentrypoint = \"run\"\nexactly_one_of = [\"code\", \"script\"]\n\n[[arguments]]\nname = \"script\"\nhelp = \"Python file to execute (requires a read grant).\"\n\n[options.code]\nshort = \"c\"\nhelp = \"Python code to execute.\"\n"
+        "name = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"{DESCRIPTION}\"\nentrypoint = \"run\"\nexactly_one_of = [\"code\", \"script\"]\n\n[[arguments]]\nname = \"script\"\nhelp = \"Python file to execute (requires a read grant).\"\n\n[options.code]\nshort = \"c\"\nhelp = \"Python code to execute.\"\n"
     ))?;
     let compilation_cache = crate::config::home()?.join(".cache");
     if let Ok(bytes) = fs::read(&cached)

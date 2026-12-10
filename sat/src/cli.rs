@@ -53,7 +53,7 @@ pub enum Action {
     Unregister { tool: String },
     /// Show effective settings.
     Config { tool: Option<String> },
-    /// Build and register an isolated WASI Python environment.
+    /// Manage isolated WASI Python environments.
     PythonVenv {
         #[command(subcommand)]
         command: PythonVenvAction,
@@ -85,6 +85,11 @@ pub enum PythonVenvAction {
         packages_dir: Option<std::path::PathBuf>,
         #[arg(long)]
         replace: bool,
+    },
+    /// Remove an installed WASI Python environment.
+    Remove {
+        #[arg(long)]
+        name: String,
     },
 }
 
