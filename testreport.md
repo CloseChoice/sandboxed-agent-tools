@@ -1,85 +1,96 @@
-# NumPy 1.26.0b1 pytest report for SAT
+# NumPy v1.26.0b1 upstream pytest report for SAT
 
-Run on 2026-12-10 on Linux x86-64, using the WASI CPython 3.14 guest from SAT commit `fddfb41`. All **193 upstream test modules** were submitted. **22,015 distinct test IDs** were collected. **20,400 passed**, **71 failed**, and **5 had a setup or teardown error**. Another 56 modules stopped during collection, so the total number of cases in those modules is unknown.
+On 2026-12-10, SAT attempted all **193 test modules** in NumPy’s tagged package source. Pytest recorded **22,015 distinct collected test IDs** in the WASI guest. **20,401 passed**, **68 failed during the test call**, and **6 had a setup or teardown error**. The first collection attempts encountered errors or traps in 56 modules.
 
 ## Results
 
-| Outcome | Distinct collected test IDs |
+| Outcome | Distinct test IDs |
 |---|---:|
-| Passed | 20,400 |
-| Failed | 71 |
-| Skipped | 1,466 |
+| Passed | 20,401 |
+| Failed | 68 |
+| Fixture error | 6 |
+| Skipped | 1,467 |
 | Expected failure | 26 |
 | Unexpected pass | 1 |
-| Setup or teardown error | 5 |
-| Interrupted before pytest recorded an outcome | 46 |
+| Interrupted | 46 |
+| No outcome or start recorded | 0 |
 | **Total** | **22,015** |
 
-The table counts a node once across retries. A fixture error takes precedence over its call result. The counts include five individual follow-ups that passed in fresh guests. Collection errors are counted by module in the next table. Deselecting previously attempted tests on a retry does not add to the skip count. Every known test ID either produced an outcome or was the active case in a trapped guest.
+## Collection failures
 
-## What stopped collection
-
-| First observed blocker | Modules | Example | Explanation |
+| First observed blocker | Modules | Example from the tag | Explanation |
 |---|---:|---|---|
-| `fileinput` | 28 | `numpy/f2py/tests/test_abstract_interface.py` | Pure-Python stdlib dependency of numpy.f2py.crackfortran; omitted from this snapshot. |
-| `distutils` | 15 | `numpy/distutils/tests/test_build_ext.py` | The old numpy.distutils tests import distutils, which is absent from CPython 3.14’s stdlib. |
-| `ctypes` | 4 | `numpy/core/tests/test_casting_unittests.py` | The Python wrapper is absent. Adding its stdlib source exposed the missing native _ctypes extension. |
-| `MemoryError` | 3 | `numpy/core/tests/test_multiarray.py` | The module exhausted guest memory during collection, before it produced test IDs. |
-| `wasm trap: indirect call type mismatch` | 1 | `numpy/core/tests/test_arraymethod.py` | The guest trapped during collection in libpython3.14.so!cfunction_call. The trace establishes a mismatched indirect call; it does not identify a source-level defect. |
-| `mmap` | 1 | `numpy/core/tests/test_memmap.py` | The memory-mapped array tests require the mmap module; the WASI guest has no such extension. |
-| `_ast_unparse` | 1 | `numpy/core/tests/test_scalar_methods.py` | The AST unparser loads this stdlib helper on first use; it is missing in the snapshot. |
-| `code` | 1 | `numpy/core/tests/test_scalarprint.py` | A stdlib import failed before pytest could execute the module. |
-| `multiprocessing` | 1 | `numpy/lib/tests/test_io.py` | test_io imports Value and get_context at module scope. The guest also lacks _multiprocessing and os.fork. |
-| `pytest fixture-mark deprecation` | 1 | `numpy/typing/tests/test_typing.py` | pytest 8.4.2 warns about a marked fixture. NumPy’s warnings-as-errors configuration promotes the warning to an error. |
+| `fileinput` | 28 | `numpy/f2py/tests/test_abstract_interface.py` | The upstream f2py parser imports this Python standard-library module. It is missing from this component. |
+| `distutils` | 15 | `numpy/distutils/tests/test_build_ext.py` | The legacy numpy.distutils suite imports distutils, which is absent from the guest’s CPython 3.14 environment. |
+| `ctypes` | 4 | `numpy/core/tests/test_casting_unittests.py` | The guest has neither ctypes nor its native _ctypes extension. |
+| `MemoryError` | 3 | `numpy/core/tests/test_multiarray.py` | Collection exhausted guest memory before pytest could execute the affected tests. |
+| `WebAssembly indirect call type mismatch` | 1 | `numpy/core/tests/test_arraymethod.py` | Wasmtime trapped during collection of the module. The trace identifies the trap class but leaves its source-level cause open. |
+| `_ast_unparse` | 1 | `numpy/core/tests/test_scalar_methods.py` | The AST unparser needs this standard-library helper, which is missing from the snapshot. |
+| `code` | 1 | `numpy/core/tests/test_scalarprint.py` | A module-scope import reaches the standard-library code module, which is missing from the snapshot. |
+| `mmap` | 1 | `numpy/core/tests/test_memmap.py` | The memory-mapped array tests require the mmap module, which the guest does not provide. |
+| `multiprocessing` | 1 | `numpy/lib/tests/test_io.py` | The I/O tests import multiprocessing at module scope. A guest probe also found no _multiprocessing extension or os.fork. |
+| `pytest.PytestRemovedIn9Warning` | 1 | `numpy/typing/tests/test_typing.py` | pytest 8.4.2 warns about a mark on a fixture. The upstream warning policy promotes it to a collection error. |
 
-The 28 `fileinput` errors share one import path. A diagnostic rerun of `test_block_docstring.py` with read-only stdlib sources from the pinned componentizer advanced through collection and skipped because no C compiler was available. A separate rerun of `test_casting_unittests.py` with the same sources reached `ModuleNotFoundError: No module named '_ctypes'` (the native extension). These diagnostic runs are excluded from the totals.
+## Failures and interrupted tests
 
-## Failures after collection
+* **Missing processes and file-descriptor operations.** CPU-feature tests launch a child interpreter with changed environment variables. The guest’s `subprocess` raised `OSError: [Errno 58] wasi does not support processes.` The separate `multiprocessing` import failure occurred during collection of `test_io.py`. Long-double `fromfile` and `tofile` tests raised `OSError: [Errno 58] Not supported` with writable scratch space. Some also raised teardown errors when pytest treated unclosed-file warnings as errors.
+* **Memory.** The random-generator Dirichlet test attempted a 458 MiB allocation in a 64 MiB guest. An einsum test failed to allocate 35.2 MiB with the interpreter already resident. All seven pytest internal-error traces included `MemoryError` in the progress hook, so some attempts ended while recording results. Both fuzz tests interrupted by SAT’s execution deadline passed in isolated guests.
+* **WebAssembly traps.** Of the 46 collected cases that never returned a pytest result, 44 hit an indirect-call type mismatch. Examples include pickling an array-memory exception and a custom dtype. The other two exhausted the Wasm call stack while testing self-referential and circular object arrays. One further indirect-call trap occurred while collecting `test_arraymethod.py`, before it produced test IDs.
+* **Runtime behavior and API differences.** DLPack reference-count checks failed, and the warnings test encountered an AST `Constant` without the expected `s` attribute. Public-API checks found that `numpy.f2py` could not be imported and `numpy.ctypeslib.as_ctypes_type` was unavailable. The array-API entry-point test received `None` where a filesystem path was required. Those assertions identify the observed differences. Their underlying causes are unresolved.
 
-* **Processes and threads.** CPU-feature tests launch a child interpreter with different environment variables. Guest `subprocess` raised `OSError: [Errno 58] wasi does not support processes.` An independent capability probe also found that `threading.Thread.start()` raises `RuntimeError: can't start new thread`. The process errors and the import-time multiprocessing error occur at different stages.
-* **Memory and deadlines.** This branch applies a 64 MiB Wasm memory limit and a 30-second execution deadline per invocation. `test_dirichlet_moderately_small_alpha` requested a single 458 MiB allocation. Other failures involved smaller allocations after the heap was already in use. Six pytest sessions exited with internal errors under memory pressure, including failures in the progress hook. Resuming the remaining cases avoids charging those cases an earlier session’s memory use. Both fuzz cases active when their module hit the deadline passed when run alone. See the individual outputs below.
-* **Wasm calls and recursion.** Of the 46 collected cases with no final pytest outcome, 44 hit an indirect-call type mismatch and two exhausted the Wasm call stack. Pickling arrays, structured dtypes and random generators recurs among the mismatches. The stack-exhaustion tests are `test_object_array_self_reference` and `test_object_array_circular_reference`. One further mismatch in `test_arraymethod.py` occurred during collection and is counted in the collection table.
-* **Filesystem and native APIs.** NumPy file-descriptor operations such as `fromfile` and `tofile` returned `OSError: [Errno 58] Not supported` even with writable scratch space. Separate tests attempted to open `/dev/null`, which was outside the guest mounts. Finalizing some file objects produced resource warnings that the upstream configuration treats as errors.
-* **Numerical and Python-version expectations.** The `exp` and `exp2` exception tests expected `FloatingPointError` and observed no exception. Reference-count assertions failed in DLPack and iterator tests. A warnings test expected an AST `Constant.s` attribute. Docstring formatting, indexing and public-API assertions also differed. These are observed behavior differences; the run alone cannot assign each one to NumPy, CPython 3.14 or the WASI port.
-* **Package metadata and imports.** The array API entry-point test encountered a path conversion error with a `None` value. The environment exposes metadata from an in-memory ZIP. Diagnostic Hypothesis entry-point discovery also reached `zipfile.Path.__str__` with no filename. Other public-API checks encountered unavailable `numpy.f2py` or ctypes functionality. The module outputs give the particular assertions.
+Across all module, resume and isolated invocations, SAT recorded the following host errors.
 
-## Environment and method
+| SAT diagnostic | Exit | Invocations |
+|---|---:|---:|
+| WebAssembly indirect call type mismatch | 1 | 45 |
+| SAT execution deadline | 1 | 2 |
+| WebAssembly call stack exhausted | 1 | 2 |
 
-The existing `demo` contains NumPy and idna. A full-suite attempt on that component with the runner mounted read-only trapped during collection. The reported module runs used `numpy-pytest`, a companion rebuilt with **the same NumPy and idna pins plus the test packages**. NumPy operations and pytest ran inside SAT. The Python process on the host scheduled runs and collected text files.
+Of 251 invocations, 7 returned pytest internal-error status 3. The appendix preserves their tracebacks.
 
-| Package | Version | Role |
-|---|---|---|
-| NumPy | 1.26.0b1 | Local CPython 3.14 WASI artifact |
-| idna | 3.10 | Original demo dependency |
-| pytest | 8.4.2 | Test runner |
-| iniconfig / packaging / pluggy / Pygments | 2.1.0 / 25.0 / 1.6.0 / 2.19.2 | pytest dependency wheels |
-| Hypothesis | 6.140.0 | Imported by NumPy’s upstream conftest |
-| attrs / sortedcontainers | 25.3.0 / 2.4.0 | Hypothesis dependency wheels |
+## Source and environment
 
-The generic wheel recipes are the exact pins in [packages/generic.txt](packages/generic.txt). The upstream source revision is `7bc18034031f32e5d03bb646c472dabd1623e9d5`. All 193 test module files occur in the local NumPy artifact. The harness restored the package and upstream test fixtures read-only at `/1` and gave each invocation its own writable `/scratch`. The primary results use the test-enabled snapshot’s own stdlib. No network, host site-packages, or external compiler was granted to guest tests.
+Both the original `demo` and the test-enabled `numpy-pytest` component reported NumPy `1.26.0b1` and Git revision `7bc18034031f32e5d03bb646c472dabd1623e9d5`. The recipe shallow-cloned the matching tag from NumPy. Git reported one commit of history, a clean checkout, and the same commit when resolving `v1.26.0b1^{commit}`. [Upstream tag](https://github.com/numpy/numpy/tree/v1.26.0b1)
 
-The runner preserved upstream `pytest.ini` and its warning policy, used `--continue-on-collection-errors --capture=sys --assert=plain --tb=line`, disabled cache, interactive debugging and faulthandler plugins, and loaded the Hypothesis pytest plugin explicitly. Plain assertions avoid rewriting an already snapshotted plugin; they give less assertion detail. A single whole-suite run trapped before completion. Subsequent invocations used one test file per guest, recorded phase outcomes as tests ran, then resumed after interrupted cases in fresh guests.
+The manifest contains the 193 Git-tracked Python files under `numpy/` matching pytest’s `test_*.py` or `*_test.py` patterns. Pytest received absolute paths under the read-only checkout at `/upstream`, including its `pytest.ini`. The runner checked the origin of `numpy.conftest` at session start and compared each collected item’s module filename with its tagged path. Comparing files separately showed that all 193 test modules and `numpy/conftest.py` were byte-identical to their counterparts in the installed artifact.
 
-The 246 module and resume invocations plus five individual retries produced 45 indirect-call traps, two stack-exhaustion traps and two SAT deadline exits. The appendix identifies the command target, exit status, last test and SAT diagnostic for interrupted invocations.
+Pytest ran inside `numpy-pytest`, which contains the demo’s NumPy and idna plus the test dependencies. Imports and native extensions came from the built environment and its installed package files at `/1`. Every invocation had its own writable `/scratch`. The tests received no network grant.
+
+| Component | Version |
+|---|---|
+| Guest CPython / target | 3.14.0 / wasm32-wasi |
+| NumPy / idna | 1.26.0b1 / 3.10 |
+| pytest / Hypothesis | 8.4.2 / 6.140.0 |
+| pytest dependencies | iniconfig 2.1.0, packaging 25.0, pluggy 1.6.0, Pygments 2.19.2 |
+| Hypothesis dependencies | attrs 25.3.0, sortedcontainers 2.4.0 |
+
+The runner used one pytest process per module to bound the effect of guest failures. Each SAT invocation had a 64 MiB Wasm memory limit and a 30-second execution deadline. The runner resumed remaining cases in fresh guests after a mid-module interruption and retried cases interrupted by a deadline or pytest internal error individually when it had a checkpoint. The report counts each pytest node ID once across attempts. A setup or teardown error takes precedence over a recorded call outcome. Modules that stop during collection can contain an unknown number of additional cases.
+
+Pytest used the tag’s warning policy with `--capture=sys`, `--assert=plain`, `--import-mode=importlib`, `--continue-on-collection-errors`, and `--tb=line`. The Hypothesis pytest plugin was loaded explicitly. Automatic plugin discovery, caching, debugging and faulthandler plugins were disabled.
 
 ## Reproduce
 
+From the feature worktree, with the local NumPy artifact built and the test-enabled environment registered, run the following command. The runner queries the installed version and invokes the recipe’s shallow-clone script. Supply a fresh path for `--work`.
+
 ```bash
-# From the feat/python-local-packages worktree
-export SAT_HOME="$PWD/sat/target/demo-registry"
-SAT="$PWD/sat/target/debug/sat"
-# The tested numpy-pytest is registered here. To build it in a fresh registry:
-# "$SAT" python-venv install --packages-dir packages \
-#   "numpy==1.26.0b1,idna==3.10,pytest==8.4.2,hypothesis==6.140.0" --name numpy-pytest
 python3 packages/numpy/1.26.0b1/run_numpy_suite.py \
-  --sat "$SAT" --registry "$SAT_HOME" --work "$PWD/sat/target/numpy-suite-rerun"
+  --sat "$PWD/sat/target/debug/sat" \
+  --registry "$PWD/sat/target/demo-registry" \
+  --env numpy-pytest \
+  --work "$PWD/sat/target/numpy-tag-rerun"
 ```
 
-The runner requires a fresh output directory and the built NumPy `package.wasm`. The [NumPy recipe](packages/numpy/1.26.0b1/recipe.toml) pins the input artifact. The optional `--source` argument accepts the previously downloaded upstream source archive and verifies its SHA-256. Timing-sensitive outcomes may vary.
+To reuse a checkout, pass `--source /path/to/clean/shallow/numpy`. The runner checks the installed revision, tag, checkout cleanliness and depth before executing tests. To create the companion in a fresh registry, use the same local catalog and exact package pins. [Generic package recipes](packages/generic.txt) · [NumPy recipe](packages/numpy/1.26.0b1/recipe.toml)
+
+```bash
+SAT_HOME="$PWD/sat/target/demo-registry" sat/target/debug/sat python-venv install \
+  'numpy==1.26.0b1,idna==3.10,pytest==8.4.2,hypothesis==6.140.0' \
+  --packages-dir packages --name numpy-pytest
+```
 
 ## Captured pytest output
 
-Each section contains the terminal output pytest flushed, including resume attempts. A trap can leave only progress dots or an empty output file. In those cases the SAT status, diagnostic and last checkpoint follow the captured output. The wrapper’s `pytest exit code N` line records the in-guest return value.
+Each section contains the terminal output pytest flushed, including resume and isolated attempts. An interrupted guest may produce only progress dots or an empty output file. The SAT exit and last recorded checkpoint follow those attempts. The in-guest return status appears as `pytest exit code N`. The local [raw run archive](sat/target/numpy-v1.26.0b1-pytest.tar.gz) includes the manifest, source identity, per-attempt status, pytest output, failure details, SAT diagnostics and node-level checkpoints.
 
 <details><summary>numpy/_pyinstaller/test_pyinstaller.py</summary>
 
@@ -87,7 +98,7 @@ Each section contains the terminal output pytest flushed, including resume attem
 
 ````text
 ss                                                                       [100%]
-2 skipped in 0.07s
+2 skipped in 0.12s
 pytest exit code 0
 ````
 
@@ -99,7 +110,7 @@ pytest exit code 0
 
 ````text
 ........................                                                 [100%]
-24 passed in 4.16s
+24 passed in 4.35s
 pytest exit code 0
 ````
 
@@ -111,7 +122,7 @@ pytest exit code 0
 
 ````text
 ..............                                                           [100%]
-14 passed in 0.27s
+14 passed in 0.35s
 pytest exit code 0
 ````
 
@@ -123,7 +134,7 @@ pytest exit code 0
 
 ````text
 .....                                                                    [100%]
-5 passed in 0.23s
+5 passed in 0.31s
 pytest exit code 0
 ````
 
@@ -135,7 +146,7 @@ pytest exit code 0
 
 ````text
 ..                                                                       [100%]
-2 passed in 0.33s
+2 passed in 0.35s
 pytest exit code 0
 ````
 
@@ -147,7 +158,7 @@ pytest exit code 0
 
 ````text
 ....                                                                     [100%]
-4 passed in 0.18s
+4 passed in 0.20s
 pytest exit code 0
 ````
 
@@ -159,7 +170,7 @@ pytest exit code 0
 
 ````text
 ...                                                                      [100%]
-3 passed in 0.22s
+3 passed in 0.25s
 pytest exit code 0
 ````
 
@@ -171,7 +182,7 @@ pytest exit code 0
 
 ````text
 ..                                                                       [100%]
-2 passed in 4.92s
+2 passed in 5.09s
 pytest exit code 0
 ````
 
@@ -183,7 +194,7 @@ pytest exit code 0
 
 ````text
 ....                                                                     [100%]
-4 passed in 0.19s
+4 passed in 0.21s
 pytest exit code 0
 ````
 
@@ -195,7 +206,7 @@ pytest exit code 0
 
 ````text
 ...                                                                      [100%]
-3 passed in 0.19s
+3 passed in 0.23s
 pytest exit code 0
 ````
 
@@ -207,7 +218,7 @@ pytest exit code 0
 
 ````text
 .                                                                        [100%]
-1 passed in 0.13s
+1 passed in 0.14s
 pytest exit code 0
 ````
 
@@ -217,43 +228,17 @@ pytest exit code 0
 
 **m011**
 
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `numpy/core/tests/test__exceptions.py::TestArrayMemoryError::test_pickling`.
-
 ````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7542d - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
 
-Caused by:
-    wasm trap: indirect call type mismatch
 ````
+
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test__exceptions.py::TestArrayMemoryError::test_pickling`.
 
 **m011-r001**
 
 ````text
 ..........                                                               [100%]
-10 passed, 1 deselected in 0.20s
+10 passed, 1 deselected in 0.21s
 pytest exit code 0
 ````
 
@@ -265,7 +250,7 @@ pytest exit code 0
 
 ````text
 .....                                                                    [100%]
-5 passed in 0.24s
+5 passed in 0.27s
 pytest exit code 0
 ````
 
@@ -277,7 +262,7 @@ pytest exit code 0
 
 ````text
 ..............................................................           [100%]
-62 passed in 1.16s
+62 passed in 1.21s
 pytest exit code 0
 ````
 
@@ -289,7 +274,7 @@ pytest exit code 0
 
 ````text
 .....                                                                    [100%]
-5 passed in 0.18s
+5 passed in 0.19s
 pytest exit code 0
 ````
 
@@ -303,7 +288,7 @@ pytest exit code 0
 .............................................................x.......... [ 34%]
 ........................................................................ [ 69%]
 ...................................................s............         [100%]
-206 passed, 1 skipped, 1 xfailed in 0.97s
+206 passed, 1 skipped, 1 xfailed in 0.99s
 pytest exit code 0
 ````
 
@@ -325,37 +310,11 @@ pytest exit code 0
 
 **m017**
 
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_arraymethod.py`.
-
 ````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c60a18 - libpython3.14.so!cfunction_call
-    1: 0x2bf98f4 - libpython3.14.so!_PyObject_MakeTpCall
-    2: 0x2bfa2ce - libpython3.14.so!PyObject_Vectorcall
-    3: 0x2d7c7e3 - libpython3.14.so!_PyEval_EvalFrameDefault
-    4: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    5: 0x2d6e0f8 - libpython3.14.so!builtin___build_class__
-    6: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-    7: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-    8: 0x2d7c7e3 - libpython3.14.so!_PyEval_EvalFrameDefault
-    9: 0x2d73f8d - libpython3.14.so!PyEval_EvalCode
-   10: 0x2d6f8a8 - libpython3.14.so!builtin_exec
-   11: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   12: 0x2bfa161 - libpython3.14.so!_PyVectorcall_Call
-   13: 0x2bfa409 - libpython3.14.so!_PyObject_Call
-   14: 0x2bfa4ae - libpython3.14.so!PyObject_Call
-   15: 0x2d799c9 - libpython3.14.so!_PyEval_EvalFrameDefault
-   16: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-   17: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-   18: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-   19: 0x2c0b09b - libpython3.14.so!property_descr_get
 
-Caused by:
-    wasm trap: indirect call type mismatch
 ````
+
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_arraymethod.py`.
 
 </details>
 
@@ -365,7 +324,7 @@ Caused by:
 
 ````text
 ..x............................................................          [100%]
-62 passed, 1 xfailed in 5.23s
+62 passed, 1 xfailed in 5.26s
 pytest exit code 0
 ````
 
@@ -379,7 +338,7 @@ pytest exit code 0
 ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss [ 39%]
 ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss [ 78%]
 sssssssssssssssssssssssssssssssssssssss                                  [100%]
-183 skipped in 0.69s
+183 skipped in 0.68s
 pytest exit code 0
 ````
 
@@ -393,17 +352,15 @@ pytest exit code 0
 
 ==================================== ERRORS ====================================
 _________ ERROR collecting numpy/core/tests/test_casting_unittests.py __________
-ImportError while importing test module '/1/numpy/core/tests/test_casting_unittests.py'.
+ImportError while importing test module '/upstream/numpy/core/tests/test_casting_unittests.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/core/tests/test_casting_unittests.py:13: in <module>
+/upstream/numpy/core/tests/test_casting_unittests.py:13: in <module>
     import ctypes
 E   ModuleNotFoundError: No module named 'ctypes'
 =========================== short test summary info ============================
-ERROR ../1/numpy/core/tests/test_casting_unittests.py
-1 error in 0.48s
+ERROR ../upstream/numpy/core/tests/test_casting_unittests.py
+1 error in 0.46s
 pytest exit code 1
 ````
 
@@ -415,7 +372,7 @@ pytest exit code 1
 
 ````text
 ...........................                                              [100%]
-27 passed in 0.34s
+27 passed in 0.32s
 pytest exit code 0
 ````
 
@@ -427,7 +384,7 @@ pytest exit code 0
 
 ````text
 .                                                                        [100%]
-1 passed in 0.21s
+1 passed in 0.23s
 pytest exit code 0
 ````
 
@@ -444,9 +401,9 @@ FFFssssssss                                                              [100%]
 /python/subprocess.py:827: OSError: [Errno 58] wasi does not support processes.
 /python/subprocess.py:827: OSError: [Errno 58] wasi does not support processes.
 =========================== short test summary info ============================
-FAILED ../1/numpy/core/tests/test_cpu_features.py::TestEnvPrivation::test_runtime_feature_selection
-FAILED ../1/numpy/core/tests/test_cpu_features.py::TestEnvPrivation::test_both_enable_disable_set[feature-feature]
-FAILED ../1/numpy/core/tests/test_cpu_features.py::TestEnvPrivation::test_both_enable_disable_set[feature-same]
+FAILED ../upstream/numpy/core/tests/test_cpu_features.py::TestEnvPrivation::test_runtime_feature_selection
+FAILED ../upstream/numpy/core/tests/test_cpu_features.py::TestEnvPrivation::test_both_enable_disable_set[feature-feature]
+FAILED ../upstream/numpy/core/tests/test_cpu_features.py::TestEnvPrivation::test_both_enable_disable_set[feature-same]
 3 failed, 8 skipped in 0.24s
 pytest exit code 1
 ````
@@ -461,68 +418,15 @@ pytest exit code 1
 .................................
 ````
 
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_custom_dtypes.py::test_type_pickle`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e6ac15 - libpython3.14.so!dump
-   11: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   12: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   13: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-   14: 0x2d7c7e3 - libpython3.14.so!_PyEval_EvalFrameDefault
-   15: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-   16: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-   17: 0x2bf9a40 - libpython3.14.so!_PyObject_VectorcallDictTstate
-   18: 0x2bfa974 - libpython3.14.so!_PyObject_Call_Prepend
-   19: 0x2c9c6fb - libpython3.14.so!slot_tp_call
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_custom_dtypes.py::test_type_pickle`.
 
 **m024-r001**
 
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_custom_dtypes.py::test_is_numeric`.
-
 ````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bf9a40 - libpython3.14.so!_PyObject_VectorcallDictTstate
-    8: 0x2bfa974 - libpython3.14.so!_PyObject_Call_Prepend
-    9: 0x2c9c6fb - libpython3.14.so!slot_tp_call
-   10: 0x2bf98f4 - libpython3.14.so!_PyObject_MakeTpCall
-   11: 0x2bfa2ce - libpython3.14.so!PyObject_Vectorcall
-   12: 0x2d7a9a7 - libpython3.14.so!_PyEval_EvalFrameDefault
-   13: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-   14: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-   15: 0x2bf9a40 - libpython3.14.so!_PyObject_VectorcallDictTstate
-   16: 0x2bfa974 - libpython3.14.so!_PyObject_Call_Prepend
-   17: 0x2c9c6fb - libpython3.14.so!slot_tp_call
-   18: 0x2bfa47c - libpython3.14.so!_PyObject_Call
-   19: 0x2bfa4ae - libpython3.14.so!PyObject_Call
 
-Caused by:
-    wasm trap: indirect call type mismatch
 ````
+
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_custom_dtypes.py::test_is_numeric`.
 
 </details>
 
@@ -532,7 +436,7 @@ Caused by:
 
 ````text
 ssssss                                                                   [100%]
-6 skipped in 0.22s
+6 skipped in 0.24s
 pytest exit code 0
 ````
 
@@ -547,34 +451,7 @@ pytest exit code 0
 .
 ````
 
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_datetime.py::TestDateTime::test_pickle`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e6ac15 - libpython3.14.so!dump
-   13: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   14: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   15: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-   16: 0x2d7a9a7 - libpython3.14.so!_PyEval_EvalFrameDefault
-   17: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-   18: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-   19: 0x2bfcd3e - libpython3.14.so!method_vectorcall
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_datetime.py::TestDateTime::test_pickle`.
 
 **m026-r001**
 
@@ -582,7 +459,7 @@ Caused by:
 ..................sss...........sss..................s..............s... [ 38%]
 ........................................................................ [ 77%]
 .............x..........x..x..........x....                              [100%]
-175 passed, 8 skipped, 74 deselected, 4 xfailed in 1.10s
+175 passed, 8 skipped, 74 deselected, 4 xfailed in 1.01s
 pytest exit code 0
 ````
 
@@ -595,7 +472,7 @@ pytest exit code 0
 ````text
 ........................................................................ [ 80%]
 .................                                                        [100%]
-89 passed in 0.59s
+89 passed in 0.56s
 pytest exit code 0
 ````
 
@@ -609,16 +486,16 @@ pytest exit code 0
 .s...............FF....................F...F............................ [ 58%]
 ...................................................                      [100%]
 =================================== FAILURES ===================================
-/1/numpy/core/tests/test_deprecations.py:329: OSError: [Errno 58] Not supported
-/1/numpy/core/tests/test_deprecations.py:329: OSError: [Errno 58] Not supported
+/upstream/numpy/core/tests/test_deprecations.py:329: OSError: [Errno 58] Not supported
+/upstream/numpy/core/tests/test_deprecations.py:329: OSError: [Errno 58] Not supported
 /1/numpy/core/_internal.py:352: AttributeError: 'NoneType' object has no attribute 'c_void_p'
 /1/numpy/core/_internal.py:352: AttributeError: 'NoneType' object has no attribute 'c_void_p'
 =========================== short test summary info ============================
-FAILED ../1/numpy/core/tests/test_deprecations.py::TestFromStringAndFileInvalidData::test_deprecate_unparsable_data_file[,invalid_data]
-FAILED ../1/numpy/core/tests/test_deprecations.py::TestFromStringAndFileInvalidData::test_deprecate_unparsable_data_file[invalid_sep]
-FAILED ../1/numpy/core/tests/test_deprecations.py::TestCtypesGetter::test_deprecated[get_as_parameter]
-FAILED ../1/numpy/core/tests/test_deprecations.py::TestCtypesGetter::test_not_deprecated[_as_parameter_]
-4 failed, 118 passed, 1 skipped in 0.77s
+FAILED ../upstream/numpy/core/tests/test_deprecations.py::TestFromStringAndFileInvalidData::test_deprecate_unparsable_data_file[,invalid_data]
+FAILED ../upstream/numpy/core/tests/test_deprecations.py::TestFromStringAndFileInvalidData::test_deprecate_unparsable_data_file[invalid_sep]
+FAILED ../upstream/numpy/core/tests/test_deprecations.py::TestCtypesGetter::test_deprecated[get_as_parameter]
+FAILED ../upstream/numpy/core/tests/test_deprecations.py::TestCtypesGetter::test_not_deprecated[_as_parameter_]
+4 failed, 118 passed, 1 skipped in 0.75s
 pytest exit code 1
 ````
 
@@ -631,12 +508,12 @@ pytest exit code 1
 ````text
 F..F.......................................................              [100%]
 =================================== FAILURES ===================================
-/1/numpy/core/tests/test_dlpack.py:13: AssertionError
-/1/numpy/core/tests/test_dlpack.py:36: AssertionError
+/upstream/numpy/core/tests/test_dlpack.py:13: AssertionError
+/upstream/numpy/core/tests/test_dlpack.py:36: AssertionError
 =========================== short test summary info ============================
-FAILED ../1/numpy/core/tests/test_dlpack.py::TestDLPack::test_dunder_dlpack_refcount
-FAILED ../1/numpy/core/tests/test_dlpack.py::TestDLPack::test_from_dlpack_refcount
-2 failed, 57 passed in 0.43s
+FAILED ../upstream/numpy/core/tests/test_dlpack.py::TestDLPack::test_dunder_dlpack_refcount
+FAILED ../upstream/numpy/core/tests/test_dlpack.py::TestDLPack::test_from_dlpack_refcount
+2 failed, 57 passed in 0.44s
 pytest exit code 1
 ````
 
@@ -650,17 +527,15 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 _______________ ERROR collecting numpy/core/tests/test_dtype.py ________________
-ImportError while importing test module '/1/numpy/core/tests/test_dtype.py'.
+ImportError while importing test module '/upstream/numpy/core/tests/test_dtype.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/core/tests/test_dtype.py:4: in <module>
+/upstream/numpy/core/tests/test_dtype.py:4: in <module>
     import ctypes
 E   ModuleNotFoundError: No module named 'ctypes'
 =========================== short test summary info ============================
-ERROR ../1/numpy/core/tests/test_dtype.py
-1 error in 0.49s
+ERROR ../upstream/numpy/core/tests/test_dtype.py
+1 error in 0.56s
 pytest exit code 1
 ````
 
@@ -673,10 +548,10 @@ pytest exit code 1
 ````text
 ......................F............................................      [100%]
 =================================== FAILURES ===================================
-/1/numpy/core/tests/test_einsum.py:786: numpy.core._exceptions._ArrayMemoryError: Unable to allocate 35.2 MiB for an array with shape (9216000,) and data type int32
+/upstream/numpy/core/tests/test_einsum.py:786: numpy.core._exceptions._ArrayMemoryError: Unable to allocate 35.2 MiB for an array with shape (9216000,) and data type int32
 =========================== short test summary info ============================
-FAILED ../1/numpy/core/tests/test_einsum.py::TestEinsum::test_einsum_broadcast
-1 failed, 66 passed in 3.15s
+FAILED ../upstream/numpy/core/tests/test_einsum.py::TestEinsum::test_einsum_broadcast
+1 failed, 66 passed in 3.18s
 pytest exit code 1
 ````
 
@@ -700,7 +575,7 @@ pytest exit code 0
 
 ````text
 .............                                                            [100%]
-13 passed in 8.49s
+13 passed in 8.60s
 pytest exit code 0
 ````
 
@@ -712,7 +587,7 @@ pytest exit code 0
 
 ````text
 .....................................                                    [100%]
-37 passed in 0.53s
+37 passed in 0.55s
 pytest exit code 0
 ````
 
@@ -737,37 +612,88 @@ pytest exit code 0
 ````text
 ..........EINTERNALERROR> Traceback (most recent call last):
 INTERNALERROR>   File "/1/_pytest/main.py", line 289, in wrap_session
+INTERNALERROR>     session.exitstatus = doit(config, session) or 0
+INTERNALERROR>                          ~~~~^^^^^^^^^^^^^^^^^
 INTERNALERROR>   File "/1/_pytest/main.py", line 343, in _main
+INTERNALERROR>     config.hook.pytest_runtestloop(session=session)
+INTERNALERROR>     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
 INTERNALERROR>   File "/1/pluggy/_hooks.py", line 512, in __call__
+INTERNALERROR>     return self._hookexec(self.name, self._hookimpls.copy(), kwargs, firstresult)
+INTERNALERROR>            ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 INTERNALERROR>   File "/1/pluggy/_manager.py", line 120, in _hookexec
+INTERNALERROR>     return self._inner_hookexec(hook_name, methods, kwargs, firstresult)
+INTERNALERROR>            ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 INTERNALERROR>   File "/1/pluggy/_callers.py", line 167, in _multicall
+INTERNALERROR>     raise exception
 INTERNALERROR>   File "/1/pluggy/_callers.py", line 139, in _multicall
+INTERNALERROR>     teardown.throw(exception)
+INTERNALERROR>     ~~~~~~~~~~~~~~^^^^^^^^^^^
 INTERNALERROR>   File "/1/_pytest/logging.py", line 801, in pytest_runtestloop
+INTERNALERROR>     return (yield)  # Run all the tests.
+INTERNALERROR>             ^^^^^
 INTERNALERROR>   File "/1/pluggy/_callers.py", line 139, in _multicall
+INTERNALERROR>     teardown.throw(exception)
+INTERNALERROR>     ~~~~~~~~~~~~~~^^^^^^^^^^^
 INTERNALERROR>   File "/1/_pytest/terminal.py", line 688, in pytest_runtestloop
+INTERNALERROR>     result = yield
+INTERNALERROR>              ^^^^^
 INTERNALERROR>   File "/1/pluggy/_callers.py", line 121, in _multicall
+INTERNALERROR>     res = hook_impl.function(*args)
 INTERNALERROR>   File "/1/_pytest/main.py", line 367, in pytest_runtestloop
+INTERNALERROR>     item.config.hook.pytest_runtest_protocol(item=item, nextitem=nextitem)
+INTERNALERROR>     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 INTERNALERROR>   File "/1/pluggy/_hooks.py", line 512, in __call__
+INTERNALERROR>     return self._hookexec(self.name, self._hookimpls.copy(), kwargs, firstresult)
+INTERNALERROR>            ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 INTERNALERROR>   File "/1/pluggy/_manager.py", line 120, in _hookexec
+INTERNALERROR>     return self._inner_hookexec(hook_name, methods, kwargs, firstresult)
+INTERNALERROR>            ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 INTERNALERROR>   File "/1/pluggy/_callers.py", line 167, in _multicall
+INTERNALERROR>     raise exception
 INTERNALERROR>   File "/1/pluggy/_callers.py", line 139, in _multicall
+INTERNALERROR>     teardown.throw(exception)
+INTERNALERROR>     ~~~~~~~~~~~~~~^^^^^^^^^^^
 INTERNALERROR>   File "/1/_pytest/warnings.py", line 90, in pytest_runtest_protocol
+INTERNALERROR>     return (yield)
+INTERNALERROR>             ^^^^^
 INTERNALERROR>   File "/1/pluggy/_callers.py", line 139, in _multicall
+INTERNALERROR>     teardown.throw(exception)
+INTERNALERROR>     ~~~~~~~~~~~~~~^^^^^^^^^^^
 INTERNALERROR>   File "/1/_pytest/assertion/__init__.py", line 192, in pytest_runtest_protocol
+INTERNALERROR>     return (yield)
+INTERNALERROR>             ^^^^^
 INTERNALERROR>   File "/1/pluggy/_callers.py", line 139, in _multicall
+INTERNALERROR>     teardown.throw(exception)
+INTERNALERROR>     ~~~~~~~~~~~~~~^^^^^^^^^^^
 INTERNALERROR>   File "/1/_pytest/unittest.py", line 475, in pytest_runtest_protocol
+INTERNALERROR>     return (yield)
+INTERNALERROR>             ^^^^^
 INTERNALERROR>   File "/1/pluggy/_callers.py", line 121, in _multicall
+INTERNALERROR>     res = hook_impl.function(*args)
 INTERNALERROR>   File "/1/_pytest/runner.py", line 117, in pytest_runtest_protocol
+INTERNALERROR>     runtestprotocol(item, nextitem=nextitem)
+INTERNALERROR>     ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
 INTERNALERROR>   File "/1/_pytest/runner.py", line 130, in runtestprotocol
+INTERNALERROR>     rep = call_and_report(item, "setup", log)
 INTERNALERROR>   File "/1/_pytest/runner.py", line 250, in call_and_report
+INTERNALERROR>     ihook.pytest_runtest_logreport(report=report)
+INTERNALERROR>     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
 INTERNALERROR>   File "/1/pluggy/_hooks.py", line 512, in __call__
+INTERNALERROR>     return self._hookexec(self.name, self._hookimpls.copy(), kwargs, firstresult)
+INTERNALERROR>            ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 INTERNALERROR>   File "/1/pluggy/_manager.py", line 120, in _hookexec
+INTERNALERROR>     return self._inner_hookexec(hook_name, methods, kwargs, firstresult)
+INTERNALERROR>            ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 INTERNALERROR>   File "/1/pluggy/_callers.py", line 167, in _multicall
+INTERNALERROR>     raise exception
 INTERNALERROR>   File "/1/pluggy/_callers.py", line 121, in _multicall
-INTERNALERROR>   File "<string>", line 36, in pytest_runtest_logreport
+INTERNALERROR>     res = hook_impl.function(*args)
+INTERNALERROR>   File "/runner.py", line 69, in pytest_runtest_logreport
+INTERNALERROR>     with open('/scratch/failures.txt','a') as errors:
+INTERNALERROR>          ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 INTERNALERROR> MemoryError
 
-10 passed, 1 error in 0.31s
+10 passed, 1 error in 0.34s
 pytest exit code 3
 ````
 
@@ -852,10 +778,12 @@ INTERNALERROR>   File "/1/pluggy/_callers.py", line 167, in _multicall
 INTERNALERROR>     raise exception
 INTERNALERROR>   File "/1/pluggy/_callers.py", line 121, in _multicall
 INTERNALERROR>     res = hook_impl.function(*args)
-INTERNALERROR>   File "<string>", line 45, in pytest_runtest_logreport
+INTERNALERROR>   File "/runner.py", line 69, in pytest_runtest_logreport
+INTERNALERROR>     with open('/scratch/failures.txt','a') as errors:
+INTERNALERROR>          ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 INTERNALERROR> MemoryError
 
-1 failed, 9 passed, 11 deselected, 1 error in 0.44s
+1 failed, 9 passed, 11 deselected, 1 error in 0.36s
 pytest exit code 3
 ````
 
@@ -891,10 +819,10 @@ INTERNALERROR>   File "/1/pluggy/_hooks.py", line 512, in __call__
 INTERNALERROR>   File "/1/pluggy/_manager.py", line 120, in _hookexec
 INTERNALERROR>   File "/1/pluggy/_callers.py", line 167, in _multicall
 INTERNALERROR>   File "/1/pluggy/_callers.py", line 121, in _multicall
-INTERNALERROR>   File "<string>", line 42, in pytest_runtest_logreport
+INTERNALERROR>   File "/runner.py", line 66, in pytest_runtest_logreport
 INTERNALERROR> MemoryError
 
-10 passed, 22 deselected, 1 error in 0.37s
+10 passed, 22 deselected, 1 error in 0.39s
 pytest exit code 3
 ````
 
@@ -902,7 +830,15 @@ pytest exit code 3
 
 ````text
 ..s.                                                                     [100%]
-3 passed, 1 skipped, 33 deselected in 0.23s
+3 passed, 1 skipped, 33 deselected in 0.28s
+pytest exit code 0
+````
+
+**m036-isolated000**
+
+````text
+.                                                                        [100%]
+1 passed in 0.27s
 pytest exit code 0
 ````
 
@@ -914,7 +850,7 @@ pytest exit code 0
 
 ````text
 .........                                                                [100%]
-9 passed in 0.19s
+9 passed in 0.23s
 pytest exit code 0
 ````
 
@@ -926,7 +862,7 @@ pytest exit code 0
 
 ````text
 ........                                                                 [100%]
-8 passed in 0.21s
+8 passed in 0.27s
 pytest exit code 0
 ````
 
@@ -940,12 +876,12 @@ pytest exit code 0
 ..................................................s.................FF.. [ 86%]
 ...........                                                              [100%]
 =================================== FAILURES ===================================
-/1/numpy/core/tests/test_indexing.py:1160: AssertionError:
-/1/numpy/core/tests/test_indexing.py:1160: AssertionError:
+/upstream/numpy/core/tests/test_indexing.py:1160: AssertionError:
+/upstream/numpy/core/tests/test_indexing.py:1160: AssertionError:
 =========================== short test summary info ============================
-FAILED ../1/numpy/core/tests/test_indexing.py::TestMultiIndexingAutomated::test_multidim
-FAILED ../1/numpy/core/tests/test_indexing.py::TestMultiIndexingAutomated::test_1d
-2 failed, 80 passed, 1 skipped in 0.48s
+FAILED ../upstream/numpy/core/tests/test_indexing.py::TestMultiIndexingAutomated::test_multidim
+FAILED ../upstream/numpy/core/tests/test_indexing.py::TestMultiIndexingAutomated::test_1d
+2 failed, 80 passed, 1 skipped in 0.56s
 pytest exit code 1
 ````
 
@@ -961,10 +897,10 @@ pytest exit code 1
 ........................................................................ [ 81%]
 ..................................................                       [100%]
 =================================== FAILURES ===================================
-/1/numpy/core/tests/test_item_selection.py:59: AssertionError
+/upstream/numpy/core/tests/test_item_selection.py:59: AssertionError
 =========================== short test summary info ============================
-FAILED ../1/numpy/core/tests/test_item_selection.py::TestTake::test_refcounting
-1 failed, 265 passed in 1.03s
+FAILED ../upstream/numpy/core/tests/test_item_selection.py::TestTake::test_refcounting
+1 failed, 265 passed in 1.04s
 pytest exit code 1
 ````
 
@@ -976,7 +912,7 @@ pytest exit code 1
 
 ````text
 s                                                                        [100%]
-1 skipped in 0.20s
+1 skipped in 0.22s
 pytest exit code 0
 ````
 
@@ -990,34 +926,34 @@ pytest exit code 0
 .............FEFEFE..F.sss...........s.                                  [100%]
 ==================================== ERRORS ====================================
 ____________ ERROR at teardown of TestFileBased.test_fromfile_bogus ____________
-E   ResourceWarning: unclosed file <_io.BufferedReader name='/scratch/tmpk24m264l'>
+E   ResourceWarning: unclosed file <_io.BufferedReader name='/scratch/tmpzx8ik741'>
 
 The above exception was the direct cause of the following exception:
-E   pytest.PytestUnraisableExceptionWarning: Exception ignored while finalizing file <_io.FileIO name='/scratch/tmpk24m264l' mode='rb' closefd=True>: None
+E   pytest.PytestUnraisableExceptionWarning: Exception ignored while finalizing file <_io.FileIO name='/scratch/tmpzx8ik741' mode='rb' closefd=True>: None
 ___________ ERROR at teardown of TestFileBased.test_fromfile_complex ___________
-E   ResourceWarning: unclosed file <_io.BufferedReader name='/scratch/tmpe5nvglm_'>
+E   ResourceWarning: unclosed file <_io.BufferedReader name='/scratch/tmp0jr7sljx'>
 
 The above exception was the direct cause of the following exception:
-E   pytest.PytestUnraisableExceptionWarning: Exception ignored while finalizing file <_io.FileIO name='/scratch/tmpe5nvglm_' mode='rb' closefd=True>: None
+E   pytest.PytestUnraisableExceptionWarning: Exception ignored while finalizing file <_io.FileIO name='/scratch/tmp0jr7sljx' mode='rb' closefd=True>: None
 _______________ ERROR at teardown of TestFileBased.test_fromfile _______________
-E   ResourceWarning: unclosed file <_io.BufferedReader name='/scratch/tmphir9h843'>
+E   ResourceWarning: unclosed file <_io.BufferedReader name='/scratch/tmponx0y7ul'>
 
 The above exception was the direct cause of the following exception:
-E   pytest.PytestUnraisableExceptionWarning: Exception ignored while finalizing file <_io.FileIO name='/scratch/tmphir9h843' mode='rb' closefd=True>: None
+E   pytest.PytestUnraisableExceptionWarning: Exception ignored while finalizing file <_io.FileIO name='/scratch/tmponx0y7ul' mode='rb' closefd=True>: None
 =================================== FAILURES ===================================
-/1/numpy/core/tests/test_longdouble.py:154: OSError: [Errno 58] Not supported
-/1/numpy/core/tests/test_longdouble.py:164: OSError: [Errno 58] Not supported
-/1/numpy/core/tests/test_longdouble.py:245: OSError: [Errno 58] Not supported
-/1/numpy/core/tests/test_longdouble.py:270: OSError: [Errno 58] Not supported
+/upstream/numpy/core/tests/test_longdouble.py:154: OSError: [Errno 58] Not supported
+/upstream/numpy/core/tests/test_longdouble.py:164: OSError: [Errno 58] Not supported
+/upstream/numpy/core/tests/test_longdouble.py:245: OSError: [Errno 58] Not supported
+/upstream/numpy/core/tests/test_longdouble.py:270: OSError: [Errno 58] Not supported
 =========================== short test summary info ============================
-FAILED ../1/numpy/core/tests/test_longdouble.py::TestFileBased::test_fromfile_bogus
-FAILED ../1/numpy/core/tests/test_longdouble.py::TestFileBased::test_fromfile_complex
-FAILED ../1/numpy/core/tests/test_longdouble.py::TestFileBased::test_fromfile
-FAILED ../1/numpy/core/tests/test_longdouble.py::TestFileBased::test_tofile_roundtrip
-ERROR ../1/numpy/core/tests/test_longdouble.py::TestFileBased::test_fromfile_bogus
-ERROR ../1/numpy/core/tests/test_longdouble.py::TestFileBased::test_fromfile_complex
-ERROR ../1/numpy/core/tests/test_longdouble.py::TestFileBased::test_fromfile
-4 failed, 28 passed, 4 skipped, 3 errors in 0.38s
+FAILED ../upstream/numpy/core/tests/test_longdouble.py::TestFileBased::test_fromfile_bogus
+FAILED ../upstream/numpy/core/tests/test_longdouble.py::TestFileBased::test_fromfile_complex
+FAILED ../upstream/numpy/core/tests/test_longdouble.py::TestFileBased::test_fromfile
+FAILED ../upstream/numpy/core/tests/test_longdouble.py::TestFileBased::test_tofile_roundtrip
+ERROR ../upstream/numpy/core/tests/test_longdouble.py::TestFileBased::test_fromfile_bogus
+ERROR ../upstream/numpy/core/tests/test_longdouble.py::TestFileBased::test_fromfile_complex
+ERROR ../upstream/numpy/core/tests/test_longdouble.py::TestFileBased::test_fromfile
+4 failed, 28 passed, 4 skipped, 3 errors in 0.43s
 pytest exit code 1
 ````
 
@@ -1029,7 +965,7 @@ pytest exit code 1
 
 ````text
 .                                                                        [100%]
-1 passed in 0.15s
+1 passed in 0.16s
 pytest exit code 0
 ````
 
@@ -1043,14 +979,7 @@ pytest exit code 0
 ....
 ````
 
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_mem_overlap.py::test_may_share_memory_easy_fuzz`.
-
-````text
-Error: tool exceeded 30 seconds
-
-Caused by:
-    deadline has elapsed
-````
+SAT exit 1. SAT execution deadline. Last checkpoint `numpy/core/tests/test_mem_overlap.py::test_may_share_memory_easy_fuzz`.
 
 **m044-r001**
 
@@ -1058,33 +987,36 @@ Caused by:
 ........
 ````
 
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_mem_overlap.py::TestUFunc::test_unary_ufunc_call_fuzz`.
-
-````text
-Error: tool exceeded 30 seconds
-
-Caused by:
-    deadline has elapsed
-````
+SAT exit 1. SAT execution deadline. Last checkpoint `numpy/core/tests/test_mem_overlap.py::TestUFunc::test_unary_ufunc_call_fuzz`.
 
 **m044-r002**
 
 ````text
-FFFF.F.....                                                              [100%]
+FF.........                                                              [100%]
 =================================== FAILURES ===================================
-/1/numpy/core/tests/test_mem_overlap.py:620: numpy.core._exceptions._ArrayMemoryError: Unable to allocate 6.77 MiB for an array with shape (7, 13, 8, 21, 29) and data type complex128
-/1/numpy/core/tests/test_mem_overlap.py:584: numpy.core._exceptions._ArrayMemoryError: Unable to allocate 866. KiB for an array with shape (7, 13, 8, 21, 29) and data type int16
-_bounded_integers.pyx:1434: numpy.core._exceptions._ArrayMemoryError: Unable to allocate 1.69 MiB for an array with shape (7, 13, 8, 21, 29) and data type int32
-_bounded_integers.pyx:1434: numpy.core._exceptions._ArrayMemoryError: Unable to allocate 1.69 MiB for an array with shape (7, 13, 8, 21, 29) and data type int32
-_common.pyx:307: numpy.core._exceptions._ArrayMemoryError: Unable to allocate 3.38 MiB for an array with shape (7, 13, 8, 21, 29) and data type float64
+/upstream/numpy/core/tests/test_mem_overlap.py:620: numpy.core._exceptions._ArrayMemoryError: Unable to allocate 6.77 MiB for an array with shape (7, 13, 8, 21, 29) and data type complex128
+/upstream/numpy/core/tests/test_mem_overlap.py:584: numpy.core._exceptions._ArrayMemoryError: Unable to allocate 866. KiB for an array with shape (7, 13, 8, 21, 29) and data type int16
 =========================== short test summary info ============================
-FAILED ../1/numpy/core/tests/test_mem_overlap.py::TestUFunc::test_unary_ufunc_call_complex_fuzz
-FAILED ../1/numpy/core/tests/test_mem_overlap.py::TestUFunc::test_binary_ufunc_accumulate_fuzz
-FAILED ../1/numpy/core/tests/test_mem_overlap.py::TestUFunc::test_binary_ufunc_reduce_fuzz
-FAILED ../1/numpy/core/tests/test_mem_overlap.py::TestUFunc::test_binary_ufunc_reduceat_fuzz
-FAILED ../1/numpy/core/tests/test_mem_overlap.py::TestUFunc::test_unary_gufunc_fuzz
-5 failed, 6 passed, 14 deselected in 9.32s
+FAILED ../upstream/numpy/core/tests/test_mem_overlap.py::TestUFunc::test_unary_ufunc_call_complex_fuzz
+FAILED ../upstream/numpy/core/tests/test_mem_overlap.py::TestUFunc::test_binary_ufunc_accumulate_fuzz
+2 failed, 9 passed, 14 deselected in 11.05s
 pytest exit code 1
+````
+
+**m044-isolated000**
+
+````text
+.                                                                        [100%]
+1 passed in 11.88s
+pytest exit code 0
+````
+
+**m044-isolated001**
+
+````text
+.                                                                        [100%]
+1 passed in 27.85s
+pytest exit code 0
 ````
 
 </details>
@@ -1095,7 +1027,7 @@ pytest exit code 1
 
 ````text
 ssssssssss                                                               [100%]
-10 skipped in 0.23s
+10 skipped in 0.25s
 pytest exit code 0
 ````
 
@@ -1109,17 +1041,15 @@ pytest exit code 0
 
 ==================================== ERRORS ====================================
 _______________ ERROR collecting numpy/core/tests/test_memmap.py _______________
-ImportError while importing test module '/1/numpy/core/tests/test_memmap.py'.
+ImportError while importing test module '/upstream/numpy/core/tests/test_memmap.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/core/tests/test_memmap.py:3: in <module>
+/upstream/numpy/core/tests/test_memmap.py:3: in <module>
     import mmap
 E   ModuleNotFoundError: No module named 'mmap'
 =========================== short test summary info ============================
-ERROR ../1/numpy/core/tests/test_memmap.py
-1 error in 0.35s
+ERROR ../upstream/numpy/core/tests/test_memmap.py
+1 error in 0.41s
 pytest exit code 1
 ````
 
@@ -1135,8 +1065,8 @@ pytest exit code 1
 _____________ ERROR collecting numpy/core/tests/test_multiarray.py _____________
 E   MemoryError
 =========================== short test summary info ============================
-ERROR ../1/numpy/core/tests/test_multiarray.py - MemoryError
-1 error in 0.31s
+ERROR ../upstream/numpy/core/tests/test_multiarray.py - MemoryError
+1 error in 0.35s
 pytest exit code 1
 ````
 
@@ -1165,16 +1095,16 @@ E   OSError: [Errno 58] Not supported
 ____________________ ERROR at teardown of test_debug_print _____________________
 E   OSError: [Errno 58] Not supported
 =================================== FAILURES ===================================
-/1/numpy/core/tests/test_nditer.py:70: AssertionError
-/1/numpy/core/tests/test_nditer.py:1126: AssertionError
-/1/numpy/core/tests/test_nditer.py:3010: numpy.core._exceptions._ArrayMemoryError: Unable to allocate 3.44 MiB for an array with shape (10, 8192) and data type <U11
+/upstream/numpy/core/tests/test_nditer.py:70: AssertionError
+/upstream/numpy/core/tests/test_nditer.py:1126: AssertionError
+/upstream/numpy/core/tests/test_nditer.py:3010: numpy.core._exceptions._ArrayMemoryError: Unable to allocate 3.44 MiB for an array with shape (10, 8192) and data type <U11
 =========================== short test summary info ============================
-FAILED ../1/numpy/core/tests/test_nditer.py::test_iter_refcount - AssertionError
-FAILED ../1/numpy/core/tests/test_nditer.py::test_iter_object_arrays_conversions
-FAILED ../1/numpy/core/tests/test_nditer.py::test_object_iter_cleanup - numpy...
-ERROR ../1/numpy/core/tests/test_nditer.py::test_debug_print - OSError: [Errn...
-ERROR ../1/numpy/core/tests/test_nditer.py::test_debug_print - OSError: [Errn...
-3 failed, 798 passed, 1 skipped, 2 errors in 10.32s
+FAILED ../upstream/numpy/core/tests/test_nditer.py::test_iter_refcount - Asse...
+FAILED ../upstream/numpy/core/tests/test_nditer.py::test_iter_object_arrays_conversions
+FAILED ../upstream/numpy/core/tests/test_nditer.py::test_object_iter_cleanup
+ERROR ../upstream/numpy/core/tests/test_nditer.py::test_debug_print - OSError...
+ERROR ../upstream/numpy/core/tests/test_nditer.py::test_debug_print - OSError...
+3 failed, 798 passed, 1 skipped, 2 errors in 10.69s
 pytest exit code 1
 ````
 
@@ -1214,15 +1144,101 @@ pytest exit code 0
 ........................................................................ [ 78%]
 ........................................................................ [ 83%]
 ...............................s........................................ [ 88%]
-................................................XF...................... [ 94%]
-........................................................................ [ 99%]
-.........                                                                [100%]
-=================================== FAILURES ===================================
-/1/hypothesis/internal/lambda_sources.py:362: MemoryError
-=========================== short test summary info ============================
-FAILED ../1/numpy/core/tests/test_numeric.py::TestClip::test_clip_property - ...
-1 failed, 1362 passed, 11 skipped, 2 xfailed, 1 xpassed in 12.41s
-pytest exit code 1
+................................................XFINTERNALERROR> Traceback (most recent call last):
+INTERNALERROR>   File "/1/_pytest/main.py", line 289, in wrap_session
+INTERNALERROR>     session.exitstatus = doit(config, session) or 0
+INTERNALERROR>                          ~~~~^^^^^^^^^^^^^^^^^
+INTERNALERROR>   File "/1/_pytest/main.py", line 343, in _main
+INTERNALERROR>     config.hook.pytest_runtestloop(session=session)
+INTERNALERROR>     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+INTERNALERROR>   File "/1/pluggy/_hooks.py", line 512, in __call__
+INTERNALERROR>     return self._hookexec(self.name, self._hookimpls.copy(), kwargs, firstresult)
+INTERNALERROR>            ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+INTERNALERROR>   File "/1/pluggy/_manager.py", line 120, in _hookexec
+INTERNALERROR>     return self._inner_hookexec(hook_name, methods, kwargs, firstresult)
+INTERNALERROR>            ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+INTERNALERROR>   File "/1/pluggy/_callers.py", line 167, in _multicall
+INTERNALERROR>     raise exception
+INTERNALERROR>   File "/1/pluggy/_callers.py", line 139, in _multicall
+INTERNALERROR>     teardown.throw(exception)
+INTERNALERROR>     ~~~~~~~~~~~~~~^^^^^^^^^^^
+INTERNALERROR>   File "/1/_pytest/logging.py", line 801, in pytest_runtestloop
+INTERNALERROR>     return (yield)  # Run all the tests.
+INTERNALERROR>             ^^^^^
+INTERNALERROR>   File "/1/pluggy/_callers.py", line 139, in _multicall
+INTERNALERROR>     teardown.throw(exception)
+INTERNALERROR>     ~~~~~~~~~~~~~~^^^^^^^^^^^
+INTERNALERROR>   File "/1/_pytest/terminal.py", line 688, in pytest_runtestloop
+INTERNALERROR>     result = yield
+INTERNALERROR>              ^^^^^
+INTERNALERROR>   File "/1/pluggy/_callers.py", line 121, in _multicall
+INTERNALERROR>     res = hook_impl.function(*args)
+INTERNALERROR>   File "/1/_pytest/main.py", line 367, in pytest_runtestloop
+INTERNALERROR>     item.config.hook.pytest_runtest_protocol(item=item, nextitem=nextitem)
+INTERNALERROR>     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+INTERNALERROR>   File "/1/pluggy/_hooks.py", line 512, in __call__
+INTERNALERROR>     return self._hookexec(self.name, self._hookimpls.copy(), kwargs, firstresult)
+INTERNALERROR>            ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+INTERNALERROR>   File "/1/pluggy/_manager.py", line 120, in _hookexec
+INTERNALERROR>     return self._inner_hookexec(hook_name, methods, kwargs, firstresult)
+INTERNALERROR>            ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+INTERNALERROR>   File "/1/pluggy/_callers.py", line 167, in _multicall
+INTERNALERROR>     raise exception
+INTERNALERROR>   File "/1/pluggy/_callers.py", line 139, in _multicall
+INTERNALERROR>     teardown.throw(exception)
+INTERNALERROR>     ~~~~~~~~~~~~~~^^^^^^^^^^^
+INTERNALERROR>   File "/1/_pytest/warnings.py", line 90, in pytest_runtest_protocol
+INTERNALERROR>     return (yield)
+INTERNALERROR>             ^^^^^
+INTERNALERROR>   File "/1/pluggy/_callers.py", line 139, in _multicall
+INTERNALERROR>     teardown.throw(exception)
+INTERNALERROR>     ~~~~~~~~~~~~~~^^^^^^^^^^^
+INTERNALERROR>   File "/1/_pytest/assertion/__init__.py", line 192, in pytest_runtest_protocol
+INTERNALERROR>     return (yield)
+INTERNALERROR>             ^^^^^
+INTERNALERROR>   File "/1/pluggy/_callers.py", line 139, in _multicall
+INTERNALERROR>     teardown.throw(exception)
+INTERNALERROR>     ~~~~~~~~~~~~~~^^^^^^^^^^^
+INTERNALERROR>   File "/1/_pytest/unittest.py", line 475, in pytest_runtest_protocol
+INTERNALERROR>     return (yield)
+INTERNALERROR>             ^^^^^
+INTERNALERROR>   File "/1/pluggy/_callers.py", line 121, in _multicall
+INTERNALERROR>     res = hook_impl.function(*args)
+INTERNALERROR>   File "/1/_pytest/runner.py", line 117, in pytest_runtest_protocol
+INTERNALERROR>     runtestprotocol(item, nextitem=nextitem)
+INTERNALERROR>     ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+INTERNALERROR>   File "/1/_pytest/runner.py", line 136, in runtestprotocol
+INTERNALERROR>     reports.append(call_and_report(item, "call", log))
+INTERNALERROR>                    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+INTERNALERROR>   File "/1/_pytest/runner.py", line 250, in call_and_report
+INTERNALERROR>     ihook.pytest_runtest_logreport(report=report)
+INTERNALERROR>     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+INTERNALERROR>   File "/1/pluggy/_hooks.py", line 512, in __call__
+INTERNALERROR>     return self._hookexec(self.name, self._hookimpls.copy(), kwargs, firstresult)
+INTERNALERROR>            ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+INTERNALERROR>   File "/1/pluggy/_manager.py", line 120, in _hookexec
+INTERNALERROR>     return self._inner_hookexec(hook_name, methods, kwargs, firstresult)
+INTERNALERROR>            ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+INTERNALERROR>   File "/1/pluggy/_callers.py", line 167, in _multicall
+INTERNALERROR>     raise exception
+INTERNALERROR>   File "/1/pluggy/_callers.py", line 121, in _multicall
+INTERNALERROR>     res = hook_impl.function(*args)
+INTERNALERROR>   File "/runner.py", line 69, in pytest_runtest_logreport
+INTERNALERROR>     with open('/scratch/failures.txt','a') as errors:
+INTERNALERROR>          ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+INTERNALERROR> MemoryError
+
+1 failed, 1259 passed, 11 skipped, 2 xfailed, 1 xpassed in 10.20s
+pytest exit code 3
+````
+
+**m050-r001**
+
+````text
+........................................................................ [ 69%]
+...............................                                          [100%]
+103 passed, 1274 deselected in 3.11s
+pytest exit code 0
 ````
 
 </details>
@@ -1234,7 +1250,7 @@ pytest exit code 1
 ````text
 ........................................................................ [ 61%]
 ..............................................                           [100%]
-118 passed in 0.58s
+118 passed in 0.64s
 pytest exit code 0
 ````
 
@@ -1248,12 +1264,12 @@ pytest exit code 0
 ........................................................................ [ 52%]
 .............................................FF...................       [100%]
 =================================== FAILURES ===================================
-/1/numpy/core/tests/test_overrides.py:669: OSError: [Errno 58] Not supported
-/1/numpy/core/tests/test_overrides.py:669: OSError: [Errno 58] Not supported
+/upstream/numpy/core/tests/test_overrides.py:669: OSError: [Errno 58] Not supported
+/upstream/numpy/core/tests/test_overrides.py:669: OSError: [Errno 58] Not supported
 =========================== short test summary info ============================
-FAILED ../1/numpy/core/tests/test_overrides.py::TestArrayLike::test_array_like_fromfile[True]
-FAILED ../1/numpy/core/tests/test_overrides.py::TestArrayLike::test_array_like_fromfile[False]
-2 failed, 136 passed in 0.69s
+FAILED ../upstream/numpy/core/tests/test_overrides.py::TestArrayLike::test_array_like_fromfile[True]
+FAILED ../upstream/numpy/core/tests/test_overrides.py::TestArrayLike::test_array_like_fromfile[False]
+2 failed, 136 passed in 0.72s
 pytest exit code 1
 ````
 
@@ -1265,7 +1281,7 @@ pytest exit code 1
 
 ````text
 ......................                                                   [100%]
-22 passed in 0.27s
+22 passed in 0.32s
 pytest exit code 0
 ````
 
@@ -1277,7 +1293,7 @@ pytest exit code 0
 
 ````text
 ..                                                                       [100%]
-2 passed in 0.18s
+2 passed in 0.22s
 pytest exit code 0
 ````
 
@@ -1291,142 +1307,37 @@ pytest exit code 0
 ...................F.....
 ````
 
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_records.py::TestRecord::test_pickle_1`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_records.py::TestRecord::test_pickle_1`.
 
 **m055-r001**
 
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_records.py::TestRecord::test_pickle_2`.
-
 ````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
 
-Caused by:
-    wasm trap: indirect call type mismatch
 ````
+
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_records.py::TestRecord::test_pickle_2`.
 
 **m055-r002**
 
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_records.py::TestRecord::test_pickle_3`.
-
 ````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7542d - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
 
-Caused by:
-    wasm trap: indirect call type mismatch
 ````
+
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_records.py::TestRecord::test_pickle_3`.
 
 **m055-r003**
 
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_records.py::TestRecord::test_pickle_void`.
-
 ````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7542d - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
 
-Caused by:
-    wasm trap: indirect call type mismatch
 ````
+
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_records.py::TestRecord::test_pickle_void`.
 
 **m055-r004**
 
 ````text
 ............                                                             [100%]
-12 passed, 29 deselected in 0.31s
+12 passed, 29 deselected in 0.34s
 pytest exit code 0
 ````
 
@@ -1440,34 +1351,7 @@ pytest exit code 0
 ..
 ````
 
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_pickle_transposed`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6a705 - libpython3.14.so!_pickle_dump
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_pickle_transposed`.
 
 **m056-r001**
 
@@ -1475,34 +1359,7 @@ Caused by:
 .......
 ````
 
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_char_dump`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6a705 - libpython3.14.so!_pickle_dump
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_char_dump`.
 
 **m056-r002**
 
@@ -1510,34 +1367,7 @@ Caused by:
 ............................xx
 ````
 
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_unpickle_dtype_with_object`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e6ac15 - libpython3.14.so!dump
-   13: 0x2e6a705 - libpython3.14.so!_pickle_dump
-   14: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   15: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-   16: 0x2d7a9a7 - libpython3.14.so!_PyEval_EvalFrameDefault
-   17: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-   18: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-   19: 0x2bfcd3e - libpython3.14.so!method_vectorcall
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_unpickle_dtype_with_object`.
 
 **m056-r003**
 
@@ -1545,34 +1375,7 @@ Caused by:
 ................................................................
 ````
 
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_unicode_scalar`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7542d - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_unicode_scalar`.
 
 **m056-r004**
 
@@ -1580,34 +1383,7 @@ Caused by:
 .....................
 ````
 
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_dot_alignment_sse2`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_dot_alignment_sse2`.
 
 **m056-r005**
 
@@ -1615,34 +1391,7 @@ Caused by:
 ..............
 ````
 
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_void_scalar_constructor`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_void_scalar_constructor`.
 
 **m056-r006**
 
@@ -1650,68 +1399,15 @@ Caused by:
 ..................s..............F.................
 ````
 
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_object_array_self_reference`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-    1: 0x2bdca1c - libpython3.14.so!PyNumber_Long
-    2: 0x3aba65e - _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-    3: 0x2bdca1c - libpython3.14.so!PyNumber_Long
-    4: 0x3aba65e - _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-    5: 0x2bdca1c - libpython3.14.so!PyNumber_Long
-    6: 0x3aba65e - _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-    7: 0x2bdca1c - libpython3.14.so!PyNumber_Long
-    8: 0x3aba65e - _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-    9: 0x2bdca1c - libpython3.14.so!PyNumber_Long
-   10: 0x3aba65e - _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-   11: 0x2bdca1c - libpython3.14.so!PyNumber_Long
-   12: 0x3aba65e - _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-   13: 0x2bdca1c - libpython3.14.so!PyNumber_Long
-   14: 0x3aba65e - _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-   15: 0x2bdca1c - libpython3.14.so!PyNumber_Long
-   16: 0x3aba65e - _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-   17: 0x2bdca1c - libpython3.14.so!PyNumber_Long
-   18: 0x3aba65e - _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-   19: 0x2bdca1c - libpython3.14.so!PyNumber_Long
-
-Caused by:
-    wasm trap: call stack exhausted
-````
+SAT exit 1. WebAssembly call stack exhausted. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_object_array_self_reference`.
 
 **m056-r007**
 
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_object_array_circular_reference`.
-
 ````text
-Error: error while executing at wasm backtrace:
-    0: _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-    1: 0x2bdca1c - libpython3.14.so!PyNumber_Long
-    2: 0x3aba65e - _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-    3: 0x2bdca1c - libpython3.14.so!PyNumber_Long
-    4: 0x3aba65e - _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-    5: 0x2bdca1c - libpython3.14.so!PyNumber_Long
-    6: 0x3aba65e - _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-    7: 0x2bdca1c - libpython3.14.so!PyNumber_Long
-    8: 0x3aba65e - _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-    9: 0x2bdca1c - libpython3.14.so!PyNumber_Long
-   10: 0x3aba65e - _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-   11: 0x2bdca1c - libpython3.14.so!PyNumber_Long
-   12: 0x3aba65e - _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-   13: 0x2bdca1c - libpython3.14.so!PyNumber_Long
-   14: 0x3aba65e - _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-   15: 0x2bdca1c - libpython3.14.so!PyNumber_Long
-   16: 0x3aba65e - _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-   17: 0x2bdca1c - libpython3.14.so!PyNumber_Long
-   18: 0x3aba65e - _multiarray_umath.cpython-314-wasm32-wasi.so!array_int
-   19: 0x2bdca1c - libpython3.14.so!PyNumber_Long
 
-Caused by:
-    wasm trap: call stack exhausted
 ````
+
+SAT exit 1. WebAssembly call stack exhausted. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_object_array_circular_reference`.
 
 **m056-r008**
 
@@ -1719,68 +1415,15 @@ Caused by:
 ...........
 ````
 
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_pickle_string_overwrite`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_pickle_string_overwrite`.
 
 **m056-r009**
 
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_pickle_bytes_overwrite`.
-
 ````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
 
-Caused by:
-    wasm trap: indirect call type mismatch
 ````
+
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_pickle_bytes_overwrite`.
 
 **m056-r010**
 
@@ -1788,34 +1431,7 @@ Caused by:
 ....F....................
 ````
 
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_pickle_empty_string`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7542d - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_pickle_empty_string`.
 
 **m056-r011**
 
@@ -1823,272 +1439,63 @@ Caused by:
 ...............
 ````
 
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_pickle_module[2-val0]`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_pickle_module[2-val0]`.
 
 **m056-r012**
 
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_pickle_module[2-val1]`.
-
 ````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7542d - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
 
-Caused by:
-    wasm trap: indirect call type mismatch
 ````
+
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_pickle_module[2-val1]`.
 
 **m056-r013**
 
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_pickle_module[3-val0]`.
-
 ````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
 
-Caused by:
-    wasm trap: indirect call type mismatch
 ````
+
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_pickle_module[3-val0]`.
 
 **m056-r014**
 
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_pickle_module[3-val1]`.
-
 ````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7542d - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
 
-Caused by:
-    wasm trap: indirect call type mismatch
 ````
+
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_pickle_module[3-val1]`.
 
 **m056-r015**
 
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_pickle_module[4-val0]`.
-
 ````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
 
-Caused by:
-    wasm trap: indirect call type mismatch
 ````
+
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_pickle_module[4-val0]`.
 
 **m056-r016**
 
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_pickle_module[4-val1]`.
-
 ````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7542d - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
 
-Caused by:
-    wasm trap: indirect call type mismatch
 ````
+
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_pickle_module[4-val1]`.
 
 **m056-r017**
 
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_pickle_module[5-val0]`.
-
 ````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
 
-Caused by:
-    wasm trap: indirect call type mismatch
 ````
+
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_pickle_module[5-val0]`.
 
 **m056-r018**
 
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_pickle_module[5-val1]`.
-
 ````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7542d - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
 
-Caused by:
-    wasm trap: indirect call type mismatch
 ````
+
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_pickle_module[5-val1]`.
 
 **m056-r019**
 
@@ -2096,34 +1503,7 @@ Caused by:
 ..
 ````
 
-SAT exit 1. Last checkpoint: `numpy/core/tests/test_regression.py::TestRegression::test_pickle_datetime64_array`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/core/tests/test_regression.py::TestRegression::test_pickle_datetime64_array`.
 
 **m056-r020**
 
@@ -2131,7 +1511,7 @@ Caused by:
 ..s..s.................................................................. [ 47%]
 ........................................................................ [ 94%]
 .........                                                                [100%]
-151 passed, 2 skipped, 262 deselected in 0.80s
+151 passed, 2 skipped, 262 deselected in 0.83s
 pytest exit code 0
 ````
 
@@ -2145,7 +1525,7 @@ pytest exit code 0
 ........................................................................ [ 44%]
 ........................................................................ [ 88%]
 ..................                                                       [100%]
-162 passed in 0.85s
+162 passed in 0.74s
 pytest exit code 0
 ````
 
@@ -2164,8 +1544,8 @@ E   NameError: name '_Unparser' is not defined
 During handling of the above exception, another exception occurred:
 E   ModuleNotFoundError: No module named '_ast_unparse'
 =========================== short test summary info ============================
-ERROR ../1/numpy/core/tests/test_scalar_methods.py::TestClassGetItem - Module...
-68 passed, 1 error in 0.52s
+ERROR ../upstream/numpy/core/tests/test_scalar_methods.py::TestClassGetItem
+68 passed, 1 error in 0.49s
 pytest exit code 1
 ````
 
@@ -2178,7 +1558,7 @@ pytest exit code 1
 ````text
 ........................................................................ [ 92%]
 ......                                                                   [100%]
-78 passed in 0.51s
+78 passed in 0.49s
 pytest exit code 0
 ````
 
@@ -2190,7 +1570,7 @@ pytest exit code 0
 
 ````text
 .....                                                                    [100%]
-5 passed in 0.24s
+5 passed in 0.25s
 pytest exit code 0
 ````
 
@@ -2201,16 +1581,16 @@ pytest exit code 0
 **m061**
 
 ````text
-....s...........F..........s............................................ [ 21%]
+....ss..........F..........s............................................ [ 21%]
 ........................................................................ [ 42%]
 ..................................................................ssssss [ 63%]
 ........................................................................ [ 85%]
 ..................................................                       [100%]
 =================================== FAILURES ===================================
-/1/numpy/core/tests/test_scalarmath.py:334: MemoryError
+/upstream/numpy/core/tests/test_scalarmath.py:334: MemoryError
 =========================== short test summary info ============================
-FAILED ../1/numpy/core/tests/test_scalarmath.py::TestModulus::test_float_modulus_exact
-1 failed, 329 passed, 8 skipped in 9.07s
+FAILED ../upstream/numpy/core/tests/test_scalarmath.py::TestModulus::test_float_modulus_exact
+1 failed, 328 passed, 9 skipped in 8.39s
 pytest exit code 1
 ````
 
@@ -2224,17 +1604,15 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ____________ ERROR collecting numpy/core/tests/test_scalarprint.py _____________
-ImportError while importing test module '/1/numpy/core/tests/test_scalarprint.py'.
+ImportError while importing test module '/upstream/numpy/core/tests/test_scalarprint.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/core/tests/test_scalarprint.py:4: in <module>
+/upstream/numpy/core/tests/test_scalarprint.py:4: in <module>
     import code
 E   ModuleNotFoundError: No module named 'code'
 =========================== short test summary info ============================
-ERROR ../1/numpy/core/tests/test_scalarprint.py
-1 error in 0.48s
+ERROR ../upstream/numpy/core/tests/test_scalarprint.py
+1 error in 0.42s
 pytest exit code 1
 ````
 
@@ -2248,7 +1626,7 @@ pytest exit code 1
 ........................................................................ [ 34%]
 ........................................................................ [ 68%]
 ..................................................................       [100%]
-210 passed in 1.02s
+210 passed in 0.93s
 pytest exit code 0
 ````
 
@@ -2269,7 +1647,7 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss [ 71%]
 ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss [ 81%]
 ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss [ 92%]
 ssssssssssssssssssssssssssssssssssssssssssssssssssssssss                 [100%]
-704 skipped in 2.15s
+704 skipped in 1.96s
 pytest exit code 0
 ````
 
@@ -2281,7 +1659,7 @@ pytest exit code 0
 
 ````text
 ssssssssssssssssssssssssssssssssssss                                     [100%]
-36 skipped in 0.26s
+36 skipped in 0.25s
 pytest exit code 0
 ````
 
@@ -2294,7 +1672,7 @@ pytest exit code 0
 ````text
 ........................................................................ [ 53%]
 ..............................................................           [100%]
-134 passed in 8.20s
+134 passed in 8.09s
 pytest exit code 0
 ````
 
@@ -2308,17 +1686,15 @@ pytest exit code 0
 
 ==================================== ERRORS ====================================
 _______________ ERROR collecting numpy/core/tests/test_ufunc.py ________________
-ImportError while importing test module '/1/numpy/core/tests/test_ufunc.py'.
+ImportError while importing test module '/upstream/numpy/core/tests/test_ufunc.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/core/tests/test_ufunc.py:4: in <module>
+/upstream/numpy/core/tests/test_ufunc.py:4: in <module>
     import ctypes as ct
 E   ModuleNotFoundError: No module named 'ctypes'
 =========================== short test summary info ============================
-ERROR ../1/numpy/core/tests/test_ufunc.py
-1 error in 0.67s
+ERROR ../upstream/numpy/core/tests/test_ufunc.py
+1 error in 0.62s
 pytest exit code 1
 ````
 
@@ -2461,10 +1837,12 @@ INTERNALERROR>   File "/1/pluggy/_callers.py", line 167, in _multicall
 INTERNALERROR>     raise exception
 INTERNALERROR>   File "/1/pluggy/_callers.py", line 121, in _multicall
 INTERNALERROR>     res = hook_impl.function(*args)
-INTERNALERROR>   File "<string>", line 45, in pytest_runtest_logreport
+INTERNALERROR>   File "/runner.py", line 69, in pytest_runtest_logreport
+INTERNALERROR>     with open('/scratch/failures.txt','a') as errors:
+INTERNALERROR>          ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 INTERNALERROR> MemoryError
 
-4 failed, 3729 passed, 298 skipped in 13.97s
+4 failed, 3729 passed, 298 skipped in 13.42s
 pytest exit code 3
 ````
 
@@ -2481,12 +1859,12 @@ FF...................................................................... [ 11%]
 ........................................................................ [ 92%]
 ............................................                             [100%]
 =================================== FAILURES ===================================
-/1/numpy/core/tests/test_umath.py:1967: numpy.core._exceptions._ArrayMemoryError: Unable to allocate 3.81 MiB for an array with shape (1000000,) and data type float32
-/1/numpy/core/tests/test_umath.py:1976: numpy.core._exceptions._ArrayMemoryError: Unable to allocate 3.81 MiB for an array with shape (1000000,) and data type float32
+/upstream/numpy/core/tests/test_umath.py:1967: numpy.core._exceptions._ArrayMemoryError: Unable to allocate 3.81 MiB for an array with shape (1000000,) and data type float32
+/upstream/numpy/core/tests/test_umath.py:1976: numpy.core._exceptions._ArrayMemoryError: Unable to allocate 3.81 MiB for an array with shape (1000000,) and data type float32
 =========================== short test summary info ============================
-FAILED ../1/numpy/core/tests/test_umath.py::TestAVXFloat32Transcendental::test_log_float32
-FAILED ../1/numpy/core/tests/test_umath.py::TestAVXFloat32Transcendental::test_sincos_float32
-2 failed, 597 passed, 15 skipped, 4031 deselected, 6 xfailed in 9.25s
+FAILED ../upstream/numpy/core/tests/test_umath.py::TestAVXFloat32Transcendental::test_log_float32
+FAILED ../upstream/numpy/core/tests/test_umath.py::TestAVXFloat32Transcendental::test_sincos_float32
+2 failed, 597 passed, 15 skipped, 4031 deselected, 6 xfailed in 7.70s
 pytest exit code 1
 ````
 
@@ -2500,17 +1878,15 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ___________ ERROR collecting numpy/core/tests/test_umath_accuracy.py ___________
-ImportError while importing test module '/1/numpy/core/tests/test_umath_accuracy.py'.
+ImportError while importing test module '/upstream/numpy/core/tests/test_umath_accuracy.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/core/tests/test_umath_accuracy.py:6: in <module>
+/upstream/numpy/core/tests/test_umath_accuracy.py:6: in <module>
     from ctypes import c_longlong, c_double, c_float, c_int, cast, pointer, POINTER
 E   ModuleNotFoundError: No module named 'ctypes'
 =========================== short test summary info ============================
-ERROR ../1/numpy/core/tests/test_umath_accuracy.py
-1 error in 0.43s
+ERROR ../upstream/numpy/core/tests/test_umath_accuracy.py
+1 error in 0.40s
 pytest exit code 1
 ````
 
@@ -2526,7 +1902,7 @@ pytest exit code 1
 ........................................................................ [ 64%]
 ........................................................................ [ 86%]
 .............................................                            [100%]
-328 passed, 5 skipped in 1.36s
+328 passed, 5 skipped in 1.32s
 pytest exit code 0
 ````
 
@@ -2539,7 +1915,7 @@ pytest exit code 0
 ````text
 ........................................................................ [ 94%]
 ....                                                                     [100%]
-76 passed in 0.52s
+76 passed in 0.53s
 pytest exit code 0
 ````
 
@@ -2553,19 +1929,17 @@ pytest exit code 0
 
 ==================================== ERRORS ====================================
 ___________ ERROR collecting numpy/distutils/tests/test_build_ext.py ___________
-ImportError while importing test module '/1/numpy/distutils/tests/test_build_ext.py'.
+ImportError while importing test module '/upstream/numpy/distutils/tests/test_build_ext.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/distutils/__init__.py:26: in <module>
+/upstream/numpy/distutils/__init__.py:26: in <module>
     from . import ccompiler
-/1/numpy/distutils/ccompiler.py:10: in <module>
+/upstream/numpy/distutils/ccompiler.py:10: in <module>
     from distutils import ccompiler
 E   ModuleNotFoundError: No module named 'distutils'
 =========================== short test summary info ============================
-ERROR ../1/numpy/distutils/tests/test_build_ext.py
-1 error in 0.39s
+ERROR ../upstream/numpy/distutils/tests/test_build_ext.py
+1 error in 0.40s
 pytest exit code 1
 ````
 
@@ -2579,19 +1953,17 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 _________ ERROR collecting numpy/distutils/tests/test_ccompiler_opt.py _________
-ImportError while importing test module '/1/numpy/distutils/tests/test_ccompiler_opt.py'.
+ImportError while importing test module '/upstream/numpy/distutils/tests/test_ccompiler_opt.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/distutils/__init__.py:26: in <module>
+/upstream/numpy/distutils/__init__.py:26: in <module>
     from . import ccompiler
-/1/numpy/distutils/ccompiler.py:10: in <module>
+/upstream/numpy/distutils/ccompiler.py:10: in <module>
     from distutils import ccompiler
 E   ModuleNotFoundError: No module named 'distutils'
 =========================== short test summary info ============================
-ERROR ../1/numpy/distutils/tests/test_ccompiler_opt.py
-1 error in 0.37s
+ERROR ../upstream/numpy/distutils/tests/test_ccompiler_opt.py
+1 error in 0.35s
 pytest exit code 1
 ````
 
@@ -2605,18 +1977,16 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ______ ERROR collecting numpy/distutils/tests/test_ccompiler_opt_conf.py _______
-ImportError while importing test module '/1/numpy/distutils/tests/test_ccompiler_opt_conf.py'.
+ImportError while importing test module '/upstream/numpy/distutils/tests/test_ccompiler_opt_conf.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/distutils/__init__.py:26: in <module>
+/upstream/numpy/distutils/__init__.py:26: in <module>
     from . import ccompiler
-/1/numpy/distutils/ccompiler.py:10: in <module>
+/upstream/numpy/distutils/ccompiler.py:10: in <module>
     from distutils import ccompiler
 E   ModuleNotFoundError: No module named 'distutils'
 =========================== short test summary info ============================
-ERROR ../1/numpy/distutils/tests/test_ccompiler_opt_conf.py
+ERROR ../upstream/numpy/distutils/tests/test_ccompiler_opt_conf.py
 1 error in 0.37s
 pytest exit code 1
 ````
@@ -2631,19 +2001,17 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 _________ ERROR collecting numpy/distutils/tests/test_exec_command.py __________
-ImportError while importing test module '/1/numpy/distutils/tests/test_exec_command.py'.
+ImportError while importing test module '/upstream/numpy/distutils/tests/test_exec_command.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/distutils/__init__.py:26: in <module>
+/upstream/numpy/distutils/__init__.py:26: in <module>
     from . import ccompiler
-/1/numpy/distutils/ccompiler.py:10: in <module>
+/upstream/numpy/distutils/ccompiler.py:10: in <module>
     from distutils import ccompiler
 E   ModuleNotFoundError: No module named 'distutils'
 =========================== short test summary info ============================
-ERROR ../1/numpy/distutils/tests/test_exec_command.py
-1 error in 0.37s
+ERROR ../upstream/numpy/distutils/tests/test_exec_command.py
+1 error in 0.41s
 pytest exit code 1
 ````
 
@@ -2657,19 +2025,17 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ___________ ERROR collecting numpy/distutils/tests/test_fcompiler.py ___________
-ImportError while importing test module '/1/numpy/distutils/tests/test_fcompiler.py'.
+ImportError while importing test module '/upstream/numpy/distutils/tests/test_fcompiler.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/distutils/__init__.py:26: in <module>
+/upstream/numpy/distutils/__init__.py:26: in <module>
     from . import ccompiler
-/1/numpy/distutils/ccompiler.py:10: in <module>
+/upstream/numpy/distutils/ccompiler.py:10: in <module>
     from distutils import ccompiler
 E   ModuleNotFoundError: No module named 'distutils'
 =========================== short test summary info ============================
-ERROR ../1/numpy/distutils/tests/test_fcompiler.py
-1 error in 0.36s
+ERROR ../upstream/numpy/distutils/tests/test_fcompiler.py
+1 error in 0.39s
 pytest exit code 1
 ````
 
@@ -2683,19 +2049,17 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 _________ ERROR collecting numpy/distutils/tests/test_fcompiler_gnu.py _________
-ImportError while importing test module '/1/numpy/distutils/tests/test_fcompiler_gnu.py'.
+ImportError while importing test module '/upstream/numpy/distutils/tests/test_fcompiler_gnu.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/distutils/__init__.py:26: in <module>
+/upstream/numpy/distutils/__init__.py:26: in <module>
     from . import ccompiler
-/1/numpy/distutils/ccompiler.py:10: in <module>
+/upstream/numpy/distutils/ccompiler.py:10: in <module>
     from distutils import ccompiler
 E   ModuleNotFoundError: No module named 'distutils'
 =========================== short test summary info ============================
-ERROR ../1/numpy/distutils/tests/test_fcompiler_gnu.py
-1 error in 0.39s
+ERROR ../upstream/numpy/distutils/tests/test_fcompiler_gnu.py
+1 error in 0.35s
 pytest exit code 1
 ````
 
@@ -2709,19 +2073,17 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ________ ERROR collecting numpy/distutils/tests/test_fcompiler_intel.py ________
-ImportError while importing test module '/1/numpy/distutils/tests/test_fcompiler_intel.py'.
+ImportError while importing test module '/upstream/numpy/distutils/tests/test_fcompiler_intel.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/distutils/__init__.py:26: in <module>
+/upstream/numpy/distutils/__init__.py:26: in <module>
     from . import ccompiler
-/1/numpy/distutils/ccompiler.py:10: in <module>
+/upstream/numpy/distutils/ccompiler.py:10: in <module>
     from distutils import ccompiler
 E   ModuleNotFoundError: No module named 'distutils'
 =========================== short test summary info ============================
-ERROR ../1/numpy/distutils/tests/test_fcompiler_intel.py
-1 error in 0.36s
+ERROR ../upstream/numpy/distutils/tests/test_fcompiler_intel.py
+1 error in 0.38s
 pytest exit code 1
 ````
 
@@ -2735,19 +2097,17 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 _______ ERROR collecting numpy/distutils/tests/test_fcompiler_nagfor.py ________
-ImportError while importing test module '/1/numpy/distutils/tests/test_fcompiler_nagfor.py'.
+ImportError while importing test module '/upstream/numpy/distutils/tests/test_fcompiler_nagfor.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/distutils/__init__.py:26: in <module>
+/upstream/numpy/distutils/__init__.py:26: in <module>
     from . import ccompiler
-/1/numpy/distutils/ccompiler.py:10: in <module>
+/upstream/numpy/distutils/ccompiler.py:10: in <module>
     from distutils import ccompiler
 E   ModuleNotFoundError: No module named 'distutils'
 =========================== short test summary info ============================
-ERROR ../1/numpy/distutils/tests/test_fcompiler_nagfor.py
-1 error in 0.36s
+ERROR ../upstream/numpy/distutils/tests/test_fcompiler_nagfor.py
+1 error in 0.43s
 pytest exit code 1
 ````
 
@@ -2761,19 +2121,17 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 _________ ERROR collecting numpy/distutils/tests/test_from_template.py _________
-ImportError while importing test module '/1/numpy/distutils/tests/test_from_template.py'.
+ImportError while importing test module '/upstream/numpy/distutils/tests/test_from_template.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/distutils/__init__.py:26: in <module>
+/upstream/numpy/distutils/__init__.py:26: in <module>
     from . import ccompiler
-/1/numpy/distutils/ccompiler.py:10: in <module>
+/upstream/numpy/distutils/ccompiler.py:10: in <module>
     from distutils import ccompiler
 E   ModuleNotFoundError: No module named 'distutils'
 =========================== short test summary info ============================
-ERROR ../1/numpy/distutils/tests/test_from_template.py
-1 error in 0.37s
+ERROR ../upstream/numpy/distutils/tests/test_from_template.py
+1 error in 0.36s
 pytest exit code 1
 ````
 
@@ -2787,19 +2145,17 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ______________ ERROR collecting numpy/distutils/tests/test_log.py ______________
-ImportError while importing test module '/1/numpy/distutils/tests/test_log.py'.
+ImportError while importing test module '/upstream/numpy/distutils/tests/test_log.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/distutils/__init__.py:26: in <module>
+/upstream/numpy/distutils/__init__.py:26: in <module>
     from . import ccompiler
-/1/numpy/distutils/ccompiler.py:10: in <module>
+/upstream/numpy/distutils/ccompiler.py:10: in <module>
     from distutils import ccompiler
 E   ModuleNotFoundError: No module named 'distutils'
 =========================== short test summary info ============================
-ERROR ../1/numpy/distutils/tests/test_log.py
-1 error in 0.36s
+ERROR ../upstream/numpy/distutils/tests/test_log.py
+1 error in 0.39s
 pytest exit code 1
 ````
 
@@ -2813,19 +2169,17 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 _______ ERROR collecting numpy/distutils/tests/test_mingw32ccompiler.py ________
-ImportError while importing test module '/1/numpy/distutils/tests/test_mingw32ccompiler.py'.
+ImportError while importing test module '/upstream/numpy/distutils/tests/test_mingw32ccompiler.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/distutils/__init__.py:26: in <module>
+/upstream/numpy/distutils/__init__.py:26: in <module>
     from . import ccompiler
-/1/numpy/distutils/ccompiler.py:10: in <module>
+/upstream/numpy/distutils/ccompiler.py:10: in <module>
     from distutils import ccompiler
 E   ModuleNotFoundError: No module named 'distutils'
 =========================== short test summary info ============================
-ERROR ../1/numpy/distutils/tests/test_mingw32ccompiler.py
-1 error in 0.40s
+ERROR ../upstream/numpy/distutils/tests/test_mingw32ccompiler.py
+1 error in 0.38s
 pytest exit code 1
 ````
 
@@ -2839,19 +2193,17 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ___________ ERROR collecting numpy/distutils/tests/test_misc_util.py ___________
-ImportError while importing test module '/1/numpy/distutils/tests/test_misc_util.py'.
+ImportError while importing test module '/upstream/numpy/distutils/tests/test_misc_util.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/distutils/__init__.py:26: in <module>
+/upstream/numpy/distutils/__init__.py:26: in <module>
     from . import ccompiler
-/1/numpy/distutils/ccompiler.py:10: in <module>
+/upstream/numpy/distutils/ccompiler.py:10: in <module>
     from distutils import ccompiler
 E   ModuleNotFoundError: No module named 'distutils'
 =========================== short test summary info ============================
-ERROR ../1/numpy/distutils/tests/test_misc_util.py
-1 error in 0.39s
+ERROR ../upstream/numpy/distutils/tests/test_misc_util.py
+1 error in 0.36s
 pytest exit code 1
 ````
 
@@ -2865,18 +2217,16 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ________ ERROR collecting numpy/distutils/tests/test_npy_pkg_config.py _________
-ImportError while importing test module '/1/numpy/distutils/tests/test_npy_pkg_config.py'.
+ImportError while importing test module '/upstream/numpy/distutils/tests/test_npy_pkg_config.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/distutils/__init__.py:26: in <module>
+/upstream/numpy/distutils/__init__.py:26: in <module>
     from . import ccompiler
-/1/numpy/distutils/ccompiler.py:10: in <module>
+/upstream/numpy/distutils/ccompiler.py:10: in <module>
     from distutils import ccompiler
 E   ModuleNotFoundError: No module named 'distutils'
 =========================== short test summary info ============================
-ERROR ../1/numpy/distutils/tests/test_npy_pkg_config.py
+ERROR ../upstream/numpy/distutils/tests/test_npy_pkg_config.py
 1 error in 0.39s
 pytest exit code 1
 ````
@@ -2891,19 +2241,17 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 __________ ERROR collecting numpy/distutils/tests/test_shell_utils.py __________
-ImportError while importing test module '/1/numpy/distutils/tests/test_shell_utils.py'.
+ImportError while importing test module '/upstream/numpy/distutils/tests/test_shell_utils.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/distutils/__init__.py:26: in <module>
+/upstream/numpy/distutils/__init__.py:26: in <module>
     from . import ccompiler
-/1/numpy/distutils/ccompiler.py:10: in <module>
+/upstream/numpy/distutils/ccompiler.py:10: in <module>
     from distutils import ccompiler
 E   ModuleNotFoundError: No module named 'distutils'
 =========================== short test summary info ============================
-ERROR ../1/numpy/distutils/tests/test_shell_utils.py
-1 error in 0.37s
+ERROR ../upstream/numpy/distutils/tests/test_shell_utils.py
+1 error in 0.39s
 pytest exit code 1
 ````
 
@@ -2917,19 +2265,17 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 __________ ERROR collecting numpy/distutils/tests/test_system_info.py __________
-ImportError while importing test module '/1/numpy/distutils/tests/test_system_info.py'.
+ImportError while importing test module '/upstream/numpy/distutils/tests/test_system_info.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/distutils/__init__.py:26: in <module>
+/upstream/numpy/distutils/__init__.py:26: in <module>
     from . import ccompiler
-/1/numpy/distutils/ccompiler.py:10: in <module>
+/upstream/numpy/distutils/ccompiler.py:10: in <module>
     from distutils import ccompiler
 E   ModuleNotFoundError: No module named 'distutils'
 =========================== short test summary info ============================
-ERROR ../1/numpy/distutils/tests/test_system_info.py
-1 error in 0.35s
+ERROR ../upstream/numpy/distutils/tests/test_system_info.py
+1 error in 0.37s
 pytest exit code 1
 ````
 
@@ -2943,21 +2289,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 _________ ERROR collecting numpy/f2py/tests/test_abstract_interface.py _________
-ImportError while importing test module '/1/numpy/f2py/tests/test_abstract_interface.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_abstract_interface.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_abstract_interface.py
-1 error in 0.57s
+ERROR ../upstream/numpy/f2py/tests/test_abstract_interface.py
+1 error in 0.59s
 pytest exit code 1
 ````
 
@@ -2971,21 +2315,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 __________ ERROR collecting numpy/f2py/tests/test_array_from_pyobj.py __________
-ImportError while importing test module '/1/numpy/f2py/tests/test_array_from_pyobj.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_array_from_pyobj.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_array_from_pyobj.py
-1 error in 0.59s
+ERROR ../upstream/numpy/f2py/tests/test_array_from_pyobj.py
+1 error in 0.60s
 pytest exit code 1
 ````
 
@@ -2999,21 +2341,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ___________ ERROR collecting numpy/f2py/tests/test_assumed_shape.py ____________
-ImportError while importing test module '/1/numpy/f2py/tests/test_assumed_shape.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_assumed_shape.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_assumed_shape.py
-1 error in 0.58s
+ERROR ../upstream/numpy/f2py/tests/test_assumed_shape.py
+1 error in 0.59s
 pytest exit code 1
 ````
 
@@ -3027,21 +2367,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 __________ ERROR collecting numpy/f2py/tests/test_block_docstring.py ___________
-ImportError while importing test module '/1/numpy/f2py/tests/test_block_docstring.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_block_docstring.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_block_docstring.py
-1 error in 0.62s
+ERROR ../upstream/numpy/f2py/tests/test_block_docstring.py
+1 error in 0.60s
 pytest exit code 1
 ````
 
@@ -3055,21 +2393,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ______________ ERROR collecting numpy/f2py/tests/test_callback.py ______________
-ImportError while importing test module '/1/numpy/f2py/tests/test_callback.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_callback.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_callback.py
-1 error in 0.59s
+ERROR ../upstream/numpy/f2py/tests/test_callback.py
+1 error in 0.60s
 pytest exit code 1
 ````
 
@@ -3083,21 +2419,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 _____________ ERROR collecting numpy/f2py/tests/test_character.py ______________
-ImportError while importing test module '/1/numpy/f2py/tests/test_character.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_character.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_character.py
-1 error in 0.59s
+ERROR ../upstream/numpy/f2py/tests/test_character.py
+1 error in 0.58s
 pytest exit code 1
 ````
 
@@ -3111,21 +2445,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 _______________ ERROR collecting numpy/f2py/tests/test_common.py _______________
-ImportError while importing test module '/1/numpy/f2py/tests/test_common.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_common.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_common.py
-1 error in 0.59s
+ERROR ../upstream/numpy/f2py/tests/test_common.py
+1 error in 0.62s
 pytest exit code 1
 ````
 
@@ -3139,21 +2471,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 __________ ERROR collecting numpy/f2py/tests/test_compile_function.py __________
-ImportError while importing test module '/1/numpy/f2py/tests/test_compile_function.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_compile_function.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_compile_function.py
-1 error in 0.62s
+ERROR ../upstream/numpy/f2py/tests/test_compile_function.py
+1 error in 0.61s
 pytest exit code 1
 ````
 
@@ -3167,21 +2497,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ____________ ERROR collecting numpy/f2py/tests/test_crackfortran.py ____________
-ImportError while importing test module '/1/numpy/f2py/tests/test_crackfortran.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_crackfortran.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_crackfortran.py
-1 error in 0.63s
+ERROR ../upstream/numpy/f2py/tests/test_crackfortran.py
+1 error in 0.58s
 pytest exit code 1
 ````
 
@@ -3195,21 +2523,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ________________ ERROR collecting numpy/f2py/tests/test_docs.py ________________
-ImportError while importing test module '/1/numpy/f2py/tests/test_docs.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_docs.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_docs.py
-1 error in 0.57s
+ERROR ../upstream/numpy/f2py/tests/test_docs.py
+1 error in 0.58s
 pytest exit code 1
 ````
 
@@ -3223,21 +2549,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 _______________ ERROR collecting numpy/f2py/tests/test_f2cmap.py _______________
-ImportError while importing test module '/1/numpy/f2py/tests/test_f2cmap.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_f2cmap.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_f2cmap.py
-1 error in 0.57s
+ERROR ../upstream/numpy/f2py/tests/test_f2cmap.py
+1 error in 0.64s
 pytest exit code 1
 ````
 
@@ -3251,21 +2575,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 _______________ ERROR collecting numpy/f2py/tests/test_f2py2e.py _______________
-ImportError while importing test module '/1/numpy/f2py/tests/test_f2py2e.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_f2py2e.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_f2py2e.py
-1 error in 0.58s
+ERROR ../upstream/numpy/f2py/tests/test_f2py2e.py
+1 error in 0.64s
 pytest exit code 1
 ````
 
@@ -3279,21 +2601,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ________________ ERROR collecting numpy/f2py/tests/test_kind.py ________________
-ImportError while importing test module '/1/numpy/f2py/tests/test_kind.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_kind.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_kind.py
-1 error in 0.57s
+ERROR ../upstream/numpy/f2py/tests/test_kind.py
+1 error in 0.60s
 pytest exit code 1
 ````
 
@@ -3307,21 +2627,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 _______________ ERROR collecting numpy/f2py/tests/test_mixed.py ________________
-ImportError while importing test module '/1/numpy/f2py/tests/test_mixed.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_mixed.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_mixed.py
-1 error in 0.54s
+ERROR ../upstream/numpy/f2py/tests/test_mixed.py
+1 error in 0.61s
 pytest exit code 1
 ````
 
@@ -3335,21 +2653,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 _____________ ERROR collecting numpy/f2py/tests/test_module_doc.py _____________
-ImportError while importing test module '/1/numpy/f2py/tests/test_module_doc.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_module_doc.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_module_doc.py
-1 error in 0.56s
+ERROR ../upstream/numpy/f2py/tests/test_module_doc.py
+1 error in 0.60s
 pytest exit code 1
 ````
 
@@ -3363,21 +2679,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 _____________ ERROR collecting numpy/f2py/tests/test_parameter.py ______________
-ImportError while importing test module '/1/numpy/f2py/tests/test_parameter.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_parameter.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_parameter.py
-1 error in 0.58s
+ERROR ../upstream/numpy/f2py/tests/test_parameter.py
+1 error in 0.64s
 pytest exit code 1
 ````
 
@@ -3391,21 +2705,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 __________ ERROR collecting numpy/f2py/tests/test_quoted_character.py __________
-ImportError while importing test module '/1/numpy/f2py/tests/test_quoted_character.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_quoted_character.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_quoted_character.py
-1 error in 0.60s
+ERROR ../upstream/numpy/f2py/tests/test_quoted_character.py
+1 error in 0.64s
 pytest exit code 1
 ````
 
@@ -3419,21 +2731,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 _____________ ERROR collecting numpy/f2py/tests/test_regression.py _____________
-ImportError while importing test module '/1/numpy/f2py/tests/test_regression.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_regression.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_regression.py
-1 error in 0.60s
+ERROR ../upstream/numpy/f2py/tests/test_regression.py
+1 error in 0.62s
 pytest exit code 1
 ````
 
@@ -3447,21 +2757,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 __________ ERROR collecting numpy/f2py/tests/test_return_character.py __________
-ImportError while importing test module '/1/numpy/f2py/tests/test_return_character.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_return_character.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_return_character.py
-1 error in 0.62s
+ERROR ../upstream/numpy/f2py/tests/test_return_character.py
+1 error in 0.63s
 pytest exit code 1
 ````
 
@@ -3475,21 +2783,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ___________ ERROR collecting numpy/f2py/tests/test_return_complex.py ___________
-ImportError while importing test module '/1/numpy/f2py/tests/test_return_complex.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_return_complex.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_return_complex.py
-1 error in 0.61s
+ERROR ../upstream/numpy/f2py/tests/test_return_complex.py
+1 error in 0.63s
 pytest exit code 1
 ````
 
@@ -3503,21 +2809,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ___________ ERROR collecting numpy/f2py/tests/test_return_integer.py ___________
-ImportError while importing test module '/1/numpy/f2py/tests/test_return_integer.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_return_integer.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_return_integer.py
-1 error in 0.60s
+ERROR ../upstream/numpy/f2py/tests/test_return_integer.py
+1 error in 0.63s
 pytest exit code 1
 ````
 
@@ -3531,21 +2835,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ___________ ERROR collecting numpy/f2py/tests/test_return_logical.py ___________
-ImportError while importing test module '/1/numpy/f2py/tests/test_return_logical.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_return_logical.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_return_logical.py
-1 error in 0.56s
+ERROR ../upstream/numpy/f2py/tests/test_return_logical.py
+1 error in 0.60s
 pytest exit code 1
 ````
 
@@ -3559,21 +2861,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ____________ ERROR collecting numpy/f2py/tests/test_return_real.py _____________
-ImportError while importing test module '/1/numpy/f2py/tests/test_return_real.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_return_real.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_return_real.py
-1 error in 0.57s
+ERROR ../upstream/numpy/f2py/tests/test_return_real.py
+1 error in 0.62s
 pytest exit code 1
 ````
 
@@ -3587,21 +2887,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 __________ ERROR collecting numpy/f2py/tests/test_semicolon_split.py ___________
-ImportError while importing test module '/1/numpy/f2py/tests/test_semicolon_split.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_semicolon_split.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_semicolon_split.py
-1 error in 0.63s
+ERROR ../upstream/numpy/f2py/tests/test_semicolon_split.py
+1 error in 0.61s
 pytest exit code 1
 ````
 
@@ -3615,20 +2913,18 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ________________ ERROR collecting numpy/f2py/tests/test_size.py ________________
-ImportError while importing test module '/1/numpy/f2py/tests/test_size.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_size.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_size.py
+ERROR ../upstream/numpy/f2py/tests/test_size.py
 1 error in 0.62s
 pytest exit code 1
 ````
@@ -3643,21 +2939,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 _______________ ERROR collecting numpy/f2py/tests/test_string.py _______________
-ImportError while importing test module '/1/numpy/f2py/tests/test_string.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_string.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_string.py
-1 error in 0.61s
+ERROR ../upstream/numpy/f2py/tests/test_string.py
+1 error in 0.59s
 pytest exit code 1
 ````
 
@@ -3671,20 +2965,18 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ______________ ERROR collecting numpy/f2py/tests/test_symbolic.py ______________
-ImportError while importing test module '/1/numpy/f2py/tests/test_symbolic.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_symbolic.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_symbolic.py
+ERROR ../upstream/numpy/f2py/tests/test_symbolic.py
 1 error in 0.61s
 pytest exit code 1
 ````
@@ -3699,21 +2991,19 @@ pytest exit code 1
 
 ==================================== ERRORS ====================================
 ___________ ERROR collecting numpy/f2py/tests/test_value_attrspec.py ___________
-ImportError while importing test module '/1/numpy/f2py/tests/test_value_attrspec.py'.
+ImportError while importing test module '/upstream/numpy/f2py/tests/test_value_attrspec.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/f2py/__init__.py:11: in <module>
+/upstream/numpy/f2py/__init__.py:11: in <module>
     from . import f2py2e
-/1/numpy/f2py/f2py2e.py:23: in <module>
+/upstream/numpy/f2py/f2py2e.py:23: in <module>
     from . import crackfortran
-/1/numpy/f2py/crackfortran.py:144: in <module>
+/upstream/numpy/f2py/crackfortran.py:144: in <module>
     import fileinput
 E   ModuleNotFoundError: No module named 'fileinput'
 =========================== short test summary info ============================
-ERROR ../1/numpy/f2py/tests/test_value_attrspec.py
-1 error in 0.60s
+ERROR ../upstream/numpy/f2py/tests/test_value_attrspec.py
+1 error in 0.63s
 pytest exit code 1
 ````
 
@@ -3725,7 +3015,7 @@ pytest exit code 1
 
 ````text
 ........                                                                 [100%]
-8 passed in 0.78s
+8 passed in 0.80s
 pytest exit code 0
 ````
 
@@ -3738,7 +3028,7 @@ pytest exit code 0
 ````text
 ........................................................................ [ 90%]
 ....ssss                                                                 [100%]
-76 passed, 4 skipped in 0.87s
+76 passed, 4 skipped in 0.83s
 pytest exit code 0
 ````
 
@@ -3750,7 +3040,7 @@ pytest exit code 0
 
 ````text
 ......s...................                                               [100%]
-25 passed, 1 skipped in 0.28s
+25 passed, 1 skipped in 0.34s
 pytest exit code 0
 ````
 
@@ -3762,7 +3052,7 @@ pytest exit code 0
 
 ````text
 ........................                                                 [100%]
-24 passed in 0.25s
+24 passed in 0.29s
 pytest exit code 0
 ````
 
@@ -3774,7 +3064,7 @@ pytest exit code 0
 
 ````text
 ........                                                                 [100%]
-8 passed in 0.18s
+8 passed in 0.21s
 pytest exit code 0
 ````
 
@@ -3794,7 +3084,7 @@ pytest exit code 0
 ........................................................................ [ 82%]
 ........................................................................ [ 94%]
 .................................                                        [100%]
-608 passed, 1 xfailed in 2.06s
+608 passed, 1 xfailed in 2.14s
 pytest exit code 0
 ````
 
@@ -3807,7 +3097,7 @@ pytest exit code 0
 ````text
 ........................................................................ [ 97%]
 ..                                                                       [100%]
-74 passed in 0.58s
+74 passed in 0.70s
 pytest exit code 0
 ````
 
@@ -3819,7 +3109,7 @@ pytest exit code 0
 
 ````text
 .                                                                        [100%]
-1 passed in 0.16s
+1 passed in 0.20s
 pytest exit code 0
 ````
 
@@ -3831,7 +3121,7 @@ pytest exit code 0
 
 ````text
 .                                                                        [100%]
-1 passed in 0.11s
+1 passed in 0.17s
 pytest exit code 0
 ````
 
@@ -3841,37 +3131,11 @@ pytest exit code 0
 
 **m124**
 
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `numpy/lib/tests/test_format.py::test_roundtrip`.
-
 ````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6a705 - libpython3.14.so!_pickle_dump
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa1aa - libpython3.14.so!_PyVectorcall_Call
 
-Caused by:
-    wasm trap: indirect call type mismatch
 ````
+
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/lib/tests/test_format.py::test_roundtrip`.
 
 **m124-r001**
 
@@ -3885,13 +3149,13 @@ Caused by:
 /python/ast.py:46: MemoryError
 /1/numpy/lib/format.py:730: OSError: [Errno 58] Not supported
 =========================== short test summary info ============================
-FAILED ../1/numpy/lib/tests/test_format.py::test_long_str - MemoryError
-FAILED ../1/numpy/lib/tests/test_format.py::test_version_2_0 - MemoryError
-FAILED ../1/numpy/lib/tests/test_format.py::test_huge_header[r] - OSError: [E...
-FAILED ../1/numpy/lib/tests/test_format.py::test_huge_header[None] - OSError:...
-FAILED ../1/numpy/lib/tests/test_format.py::test_huge_header_npz - MemoryError
-FAILED ../1/numpy/lib/tests/test_format.py::test_unicode_field_names - OSErro...
-6 failed, 31 passed, 5 skipped, 1 deselected in 1.33s
+FAILED ../upstream/numpy/lib/tests/test_format.py::test_long_str - MemoryError
+FAILED ../upstream/numpy/lib/tests/test_format.py::test_version_2_0 - MemoryE...
+FAILED ../upstream/numpy/lib/tests/test_format.py::test_huge_header[r] - OSEr...
+FAILED ../upstream/numpy/lib/tests/test_format.py::test_huge_header[None] - O...
+FAILED ../upstream/numpy/lib/tests/test_format.py::test_huge_header_npz - Mem...
+FAILED ../upstream/numpy/lib/tests/test_format.py::test_unicode_field_names
+6 failed, 31 passed, 5 skipped, 1 deselected in 1.11s
 pytest exit code 1
 ````
 
@@ -3915,7 +3179,7 @@ pytest exit code 1
 ........................................................................ [ 85%]
 ........................................................................ [ 93%]
 ....................................s.........................           [100%]
-924 passed, 1 skipped, 1 xfailed in 9.66s
+924 passed, 1 skipped, 1 xfailed in 9.52s
 pytest exit code 0
 ````
 
@@ -3927,7 +3191,7 @@ pytest exit code 0
 
 ````text
 .........................s.................................              [100%]
-58 passed, 1 skipped in 1.59s
+58 passed, 1 skipped in 1.63s
 pytest exit code 0
 ````
 
@@ -3939,7 +3203,7 @@ pytest exit code 0
 
 ````text
 ...............................................                          [100%]
-47 passed in 0.35s
+47 passed in 0.39s
 pytest exit code 0
 ````
 
@@ -3953,17 +3217,15 @@ pytest exit code 0
 
 ==================================== ERRORS ====================================
 _________________ ERROR collecting numpy/lib/tests/test_io.py __________________
-ImportError while importing test module '/1/numpy/lib/tests/test_io.py'.
+ImportError while importing test module '/upstream/numpy/lib/tests/test_io.py'.
 Hint: make sure your test modules/packages have valid Python names.
 Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/lib/tests/test_io.py:16: in <module>
+/upstream/numpy/lib/tests/test_io.py:16: in <module>
     from multiprocessing import Value, get_context
 E   ModuleNotFoundError: No module named 'multiprocessing'
 =========================== short test summary info ============================
-ERROR ../1/numpy/lib/tests/test_io.py
-1 error in 0.59s
+ERROR ../upstream/numpy/lib/tests/test_io.py
+1 error in 0.58s
 pytest exit code 1
 ````
 
@@ -3981,8 +3243,8 @@ pytest exit code 1
 =================================== FAILURES ===================================
 /1/numpy/lib/npyio.py:1054: numpy.core._exceptions._ArrayMemoryError: Unable to allocate 3.89 MiB for an array with shape (60001, 1) and data type <U17
 =========================== short test summary info ============================
-FAILED ../1/numpy/lib/tests/test_loadtxt.py::test_str_dtype_unit_discovery_with_converter
-1 failed, 276 passed, 1 skipped, 3 xfailed in 2.35s
+FAILED ../upstream/numpy/lib/tests/test_loadtxt.py::test_str_dtype_unit_discovery_with_converter
+1 failed, 276 passed, 1 skipped, 3 xfailed in 2.25s
 pytest exit code 1
 ````
 
@@ -4021,7 +3283,7 @@ s.ss.ss.ss.......................................ss.ss.ss.ss.ss.ss.ss... [ 84%]
 ........................................................................ [ 90%]
 ............................................ss.ss.ss.ss................. [ 97%]
 ....ss.ss.ss.ss.................                                         [100%]
-1026 passed, 86 skipped in 4.76s
+1026 passed, 86 skipped in 4.73s
 pytest exit code 0
 ````
 
@@ -4048,7 +3310,7 @@ pytest exit code 0
 
 ````text
 .....................................                                    [100%]
-37 passed in 0.37s
+37 passed in 0.34s
 pytest exit code 0
 ````
 
@@ -4063,8 +3325,8 @@ pytest exit code 0
 =================================== FAILURES ===================================
 /1/numpy/core/memmap.py:212: ModuleNotFoundError: No module named 'mmap'
 =========================== short test summary info ============================
-FAILED ../1/numpy/lib/tests/test_recfunctions.py::TestRecFunctions::test_structured_to_unstructured
-1 failed, 50 passed in 0.56s
+FAILED ../upstream/numpy/lib/tests/test_recfunctions.py::TestRecFunctions::test_structured_to_unstructured
+1 failed, 50 passed in 0.53s
 pytest exit code 1
 ````
 
@@ -4077,12 +3339,12 @@ pytest exit code 1
 ````text
 ....................F.....F                                              [100%]
 =================================== FAILURES ===================================
-/1/numpy/lib/tests/test_regression.py:166: FileNotFoundError: [Errno 44] No such file or directory: '/dev/null'
-/1/numpy/lib/tests/test_regression.py:241: FileNotFoundError: [Errno 44] No such file or directory: '/dev/null'
+/upstream/numpy/lib/tests/test_regression.py:166: FileNotFoundError: [Errno 44] No such file or directory: '/dev/null'
+/upstream/numpy/lib/tests/test_regression.py:241: FileNotFoundError: [Errno 44] No such file or directory: '/dev/null'
 =========================== short test summary info ============================
-FAILED ../1/numpy/lib/tests/test_regression.py::TestRegression::test_who_with_0dim_array
-FAILED ../1/numpy/lib/tests/test_regression.py::TestRegression::test_py3_compat
-2 failed, 25 passed in 0.43s
+FAILED ../upstream/numpy/lib/tests/test_regression.py::TestRegression::test_who_with_0dim_array
+FAILED ../upstream/numpy/lib/tests/test_regression.py::TestRegression::test_py3_compat
+2 failed, 25 passed in 0.41s
 pytest exit code 1
 ````
 
@@ -4107,7 +3369,7 @@ pytest exit code 0
 
 ````text
 ..........................                                               [100%]
-26 passed in 0.36s
+26 passed in 0.35s
 pytest exit code 0
 ````
 
@@ -4119,7 +3381,7 @@ pytest exit code 0
 
 ````text
 .....................................                                    [100%]
-37 passed in 0.34s
+37 passed in 0.36s
 pytest exit code 0
 ````
 
@@ -4143,7 +3405,7 @@ pytest exit code 0
 
 ````text
 .....                                                                    [100%]
-5 passed in 0.19s
+5 passed in 0.20s
 pytest exit code 0
 ````
 
@@ -4157,19 +3419,19 @@ pytest exit code 0
 F....FFFF.......F....                                                    [100%]
 =================================== FAILURES ===================================
 /1/numpy/lib/utils.py:801: ModuleNotFoundError: No module named 'pydoc'
-/1/numpy/lib/tests/test_utils.py:104: AssertionError: old
-/1/numpy/lib/tests/test_utils.py:104: AssertionError: old
-/1/numpy/lib/tests/test_utils.py:104: AssertionError: old
-/1/numpy/lib/tests/test_utils.py:116: AssertionError
+/upstream/numpy/lib/tests/test_utils.py:104: AssertionError: old
+/upstream/numpy/lib/tests/test_utils.py:104: AssertionError: old
+/upstream/numpy/lib/tests/test_utils.py:104: AssertionError: old
+/upstream/numpy/lib/tests/test_utils.py:116: AssertionError
 /1/numpy/lib/utils.py:598: ModuleNotFoundError: No module named 'pydoc'
 =========================== short test summary info ============================
-FAILED ../1/numpy/lib/tests/test_utils.py::test_lookfor - ModuleNotFoundError...
-FAILED ../1/numpy/lib/tests/test_utils.py::test_deprecate_help_indentation[old_func4-old_func4]
-FAILED ../1/numpy/lib/tests/test_utils.py::test_deprecate_help_indentation[old_func5-old_func5]
-FAILED ../1/numpy/lib/tests/test_utils.py::test_deprecate_help_indentation[old_func6-old_func6]
-FAILED ../1/numpy/lib/tests/test_utils.py::test_deprecate_preserve_whitespace
-FAILED ../1/numpy/lib/tests/test_utils.py::test_info_method_heading - ModuleN...
-6 failed, 15 passed in 0.28s
+FAILED ../upstream/numpy/lib/tests/test_utils.py::test_lookfor - ModuleNotFou...
+FAILED ../upstream/numpy/lib/tests/test_utils.py::test_deprecate_help_indentation[old_func4-old_func4]
+FAILED ../upstream/numpy/lib/tests/test_utils.py::test_deprecate_help_indentation[old_func5-old_func5]
+FAILED ../upstream/numpy/lib/tests/test_utils.py::test_deprecate_help_indentation[old_func6-old_func6]
+FAILED ../upstream/numpy/lib/tests/test_utils.py::test_deprecate_preserve_whitespace
+FAILED ../upstream/numpy/lib/tests/test_utils.py::test_info_method_heading - ...
+6 failed, 15 passed in 0.29s
 pytest exit code 1
 ````
 
@@ -4181,7 +3443,7 @@ pytest exit code 1
 
 ````text
 .                                                                        [100%]
-1 passed in 0.13s
+1 passed in 0.14s
 pytest exit code 0
 ````
 
@@ -4197,8 +3459,8 @@ pytest exit code 0
 ______________ ERROR collecting numpy/linalg/tests/test_linalg.py ______________
 E   MemoryError
 =========================== short test summary info ============================
-ERROR ../1/numpy/linalg/tests/test_linalg.py - MemoryError
-1 error in 0.67s
+ERROR ../upstream/numpy/linalg/tests/test_linalg.py - MemoryError
+1 error in 0.54s
 pytest exit code 1
 ````
 
@@ -4210,7 +3472,7 @@ pytest exit code 1
 
 ````text
 .........                                                                [100%]
-9 passed in 0.22s
+9 passed in 0.19s
 pytest exit code 0
 ````
 
@@ -4224,68 +3486,15 @@ pytest exit code 0
 ................................
 ````
 
-SAT exit 1. Last checkpoint: `numpy/ma/tests/test_core.py::TestMaskedArray::test_pickling`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/ma/tests/test_core.py::TestMaskedArray::test_pickling`.
 
 **m145-r001**
 
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `numpy/ma/tests/test_core.py::TestMaskedArray::test_pickling_subbaseclass`.
-
 ````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
 
-Caused by:
-    wasm trap: indirect call type mismatch
 ````
+
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/ma/tests/test_core.py::TestMaskedArray::test_pickling_subbaseclass`.
 
 **m145-r002**
 
@@ -4293,68 +3502,15 @@ Caused by:
 .
 ````
 
-SAT exit 1. Last checkpoint: `numpy/ma/tests/test_core.py::TestMaskedArray::test_pickling_wstructured`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/ma/tests/test_core.py::TestMaskedArray::test_pickling_wstructured`.
 
 **m145-r003**
 
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `numpy/ma/tests/test_core.py::TestMaskedArray::test_pickling_keepalignment`.
-
 ````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
 
-Caused by:
-    wasm trap: indirect call type mismatch
 ````
+
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/ma/tests/test_core.py::TestMaskedArray::test_pickling_keepalignment`.
 
 **m145-r004**
 
@@ -4424,10 +3580,10 @@ INTERNALERROR>   File "/1/pluggy/_hooks.py", line 512, in __call__
 INTERNALERROR>   File "/1/pluggy/_manager.py", line 120, in _hookexec
 INTERNALERROR>   File "/1/pluggy/_callers.py", line 167, in _multicall
 INTERNALERROR>   File "/1/pluggy/_callers.py", line 121, in _multicall
-INTERNALERROR>   File "<string>", line 42, in pytest_runtest_logreport
+INTERNALERROR>   File "/runner.py", line 66, in pytest_runtest_logreport
 INTERNALERROR> MemoryError
 
-2629 passed, 37 deselected in 18.30s
+2629 passed, 37 deselected in 14.32s
 pytest exit code 3
 ````
 
@@ -4454,7 +3610,15 @@ pytest exit code 3
 ........................................................................ [ 91%]
 ........................................................................ [ 96%]
 ..................................................                       [100%]
-1414 passed, 2 skipped, 2666 deselected, 2 xfailed in 7.39s
+1414 passed, 2 skipped, 2666 deselected, 2 xfailed in 7.53s
+pytest exit code 0
+````
+
+**m145-isolated000**
+
+````text
+.                                                                        [100%]
+1 passed in 0.52s
 pytest exit code 0
 ````
 
@@ -4467,9 +3631,9 @@ pytest exit code 0
 ````text
 ....F                                                                    [100%]
 =================================== FAILURES ===================================
-/1/numpy/ma/tests/test_deprecations.py:83: Failed: DID NOT WARN. No warnings of type (<class 'DeprecationWarning'>,) were emitted.
+/upstream/numpy/ma/tests/test_deprecations.py:83: Failed: DID NOT WARN. No warnings of type (<class 'DeprecationWarning'>,) were emitted.
 =========================== short test summary info ============================
-FAILED ../1/numpy/ma/tests/test_deprecations.py::TestFromtextfile::test_fromtextfile_delimitor
+FAILED ../upstream/numpy/ma/tests/test_deprecations.py::TestFromtextfile::test_fromtextfile_delimitor
 1 failed, 4 passed in 0.18s
 pytest exit code 1
 ````
@@ -4483,7 +3647,7 @@ pytest exit code 1
 ````text
 ........................................................................ [ 72%]
 ...........................                                              [100%]
-99 passed in 1.23s
+99 passed in 1.24s
 pytest exit code 0
 ````
 
@@ -4497,40 +3661,13 @@ pytest exit code 0
 ..........
 ````
 
-SAT exit 1. Last checkpoint: `numpy/ma/tests/test_mrecords.py::TestMRecords::test_pickling`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/ma/tests/test_mrecords.py::TestMRecords::test_pickling`.
 
 **m148-r001**
 
 ````text
 .............                                                            [100%]
-13 passed, 11 deselected in 0.28s
+13 passed, 11 deselected in 0.24s
 pytest exit code 0
 ````
 
@@ -4544,40 +3681,13 @@ pytest exit code 0
 ..................
 ````
 
-SAT exit 1. Last checkpoint: `numpy/ma/tests/test_old_ma.py::TestMa::test_testPickle`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/ma/tests/test_old_ma.py::TestMa::test_testPickle`.
 
 **m149-r001**
 
 ````text
 ......................                                                   [100%]
-22 passed, 19 deselected in 0.46s
+22 passed, 19 deselected in 0.37s
 pytest exit code 0
 ````
 
@@ -4589,7 +3699,7 @@ pytest exit code 0
 
 ````text
 ..............                                                           [100%]
-14 passed in 0.19s
+14 passed in 0.21s
 pytest exit code 0
 ````
 
@@ -4601,7 +3711,7 @@ pytest exit code 0
 
 ````text
 ................                                                         [100%]
-16 passed in 0.21s
+16 passed in 0.23s
 pytest exit code 0
 ````
 
@@ -4613,7 +3723,7 @@ pytest exit code 0
 
 ````text
 ...........................................                              [100%]
-43 passed in 0.29s
+43 passed in 0.30s
 pytest exit code 0
 ````
 
@@ -4625,7 +3735,7 @@ pytest exit code 0
 
 ````text
 .......................                                                  [100%]
-23 passed in 0.23s
+23 passed in 0.24s
 pytest exit code 0
 ````
 
@@ -4639,40 +3749,13 @@ pytest exit code 0
 .
 ````
 
-SAT exit 1. Last checkpoint: `numpy/matrixlib/tests/test_masked_matrix.py::TestMaskedMatrix::test_pickling_subbaseclass`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e780ae - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e6ac15 - libpython3.14.so!dump
-   17: 0x2e6b1e2 - libpython3.14.so!_pickle_dumps
-   18: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   19: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/matrixlib/tests/test_masked_matrix.py::TestMaskedMatrix::test_pickling_subbaseclass`.
 
 **m154-r001**
 
 ````text
 ............                                                             [100%]
-12 passed, 2 deselected in 0.20s
+12 passed, 2 deselected in 0.21s
 pytest exit code 0
 ````
 
@@ -4688,8 +3771,8 @@ pytest exit code 0
 _________ ERROR collecting numpy/matrixlib/tests/test_matrix_linalg.py _________
 E   MemoryError
 =========================== short test summary info ============================
-ERROR ../1/numpy/matrixlib/tests/test_matrix_linalg.py - MemoryError
-1 error in 0.52s
+ERROR ../upstream/numpy/matrixlib/tests/test_matrix_linalg.py - MemoryError
+1 error in 0.54s
 pytest exit code 1
 ````
 
@@ -4701,7 +3784,7 @@ pytest exit code 1
 
 ````text
 ..                                                                       [100%]
-2 passed in 0.13s
+2 passed in 0.15s
 pytest exit code 0
 ````
 
@@ -4713,7 +3796,7 @@ pytest exit code 0
 
 ````text
 ..                                                                       [100%]
-2 passed in 0.13s
+2 passed in 0.15s
 pytest exit code 0
 ````
 
@@ -4725,7 +3808,7 @@ pytest exit code 0
 
 ````text
 ....                                                                     [100%]
-4 passed in 0.14s
+4 passed in 0.17s
 pytest exit code 0
 ````
 
@@ -4737,7 +3820,7 @@ pytest exit code 0
 
 ````text
 .........................................                                [100%]
-41 passed in 0.45s
+41 passed in 0.47s
 pytest exit code 0
 ````
 
@@ -4752,7 +3835,7 @@ pytest exit code 0
 ........................................................................ [ 60%]
 ........................................................................ [ 91%]
 .....................                                                    [100%]
-237 passed in 1.52s
+237 passed in 1.46s
 pytest exit code 0
 ````
 
@@ -4764,7 +3847,7 @@ pytest exit code 0
 
 ````text
 ..................................                                       [100%]
-34 passed in 0.43s
+34 passed in 0.44s
 pytest exit code 0
 ````
 
@@ -4776,7 +3859,7 @@ pytest exit code 0
 
 ````text
 ..................................                                       [100%]
-34 passed in 0.45s
+34 passed in 0.48s
 pytest exit code 0
 ````
 
@@ -4788,7 +3871,7 @@ pytest exit code 0
 
 ````text
 ..................................                                       [100%]
-34 passed in 0.42s
+34 passed in 0.49s
 pytest exit code 0
 ````
 
@@ -4814,40 +3897,13 @@ pytest exit code 0
 .....
 ````
 
-SAT exit 1. Last checkpoint: `numpy/polynomial/tests/test_polynomial.py::TestConstants::test_pickle`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e73e27 - libpython3.14.so!save_dict
-   17: 0x2e728e2 - libpython3.14.so!save
-   18: 0x2e780ae - libpython3.14.so!save_reduce
-   19: 0x2e72c3a - libpython3.14.so!save
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/polynomial/tests/test_polynomial.py::TestConstants::test_pickle`.
 
 **m165-r001**
 
 ````text
 .............................                                            [100%]
-29 passed, 6 deselected in 0.45s
+29 passed, 6 deselected in 0.37s
 pytest exit code 0
 ````
 
@@ -4859,7 +3915,7 @@ pytest exit code 0
 
 ````text
 .........                                                                [100%]
-9 passed in 0.16s
+9 passed in 0.19s
 pytest exit code 0
 ````
 
@@ -4872,7 +3928,7 @@ pytest exit code 0
 ````text
 ........................................................................ [ 96%]
 ...                                                                      [100%]
-75 passed in 0.46s
+75 passed in 0.41s
 pytest exit code 0
 ````
 
@@ -4884,7 +3940,7 @@ pytest exit code 0
 
 ````text
 ....................................................                     [100%]
-52 passed in 0.39s
+52 passed in 0.32s
 pytest exit code 0
 ````
 
@@ -4898,34 +3954,7 @@ pytest exit code 0
 ..........
 ````
 
-SAT exit 1. Last checkpoint: `numpy/random/tests/test_direct.py::TestPhilox::test_pickle`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e73e27 - libpython3.14.so!save_dict
-   17: 0x2e728e2 - libpython3.14.so!save
-   18: 0x2e73e27 - libpython3.14.so!save_dict
-   19: 0x2e728e2 - libpython3.14.so!save
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/random/tests/test_direct.py::TestPhilox::test_pickle`.
 
 **m169-r001**
 
@@ -4933,34 +3962,7 @@ Caused by:
 .....sF.........
 ````
 
-SAT exit 1. Last checkpoint: `numpy/random/tests/test_direct.py::TestPCG64::test_pickle`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e7585e - libpython3.14.so!save_tuple
-   17: 0x2e7296a - libpython3.14.so!save
-   18: 0x2e780ae - libpython3.14.so!save_reduce
-   19: 0x2e72c3a - libpython3.14.so!save
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/random/tests/test_direct.py::TestPCG64::test_pickle`.
 
 **m169-r002**
 
@@ -4968,34 +3970,7 @@ Caused by:
 .....sF..........
 ````
 
-SAT exit 1. Last checkpoint: `numpy/random/tests/test_direct.py::TestPCG64DXSM::test_pickle`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e7585e - libpython3.14.so!save_tuple
-   17: 0x2e7296a - libpython3.14.so!save
-   18: 0x2e780ae - libpython3.14.so!save_reduce
-   19: 0x2e72c3a - libpython3.14.so!save
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/random/tests/test_direct.py::TestPCG64DXSM::test_pickle`.
 
 **m169-r003**
 
@@ -5003,34 +3978,7 @@ Caused by:
 .....sF..........
 ````
 
-SAT exit 1. Last checkpoint: `numpy/random/tests/test_direct.py::TestMT19937::test_pickle`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e73e27 - libpython3.14.so!save_dict
-   17: 0x2e728e2 - libpython3.14.so!save
-   18: 0x2e73e27 - libpython3.14.so!save_dict
-   19: 0x2e728e2 - libpython3.14.so!save
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/random/tests/test_direct.py::TestMT19937::test_pickle`.
 
 **m169-r004**
 
@@ -5038,34 +3986,7 @@ Caused by:
 .....sF..........
 ````
 
-SAT exit 1. Last checkpoint: `numpy/random/tests/test_direct.py::TestSFC64::test_pickle`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e740aa - libpython3.14.so!save_dict
-   17: 0x2e728e2 - libpython3.14.so!save
-   18: 0x2e73e27 - libpython3.14.so!save_dict
-   19: 0x2e728e2 - libpython3.14.so!save
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/random/tests/test_direct.py::TestSFC64::test_pickle`.
 
 **m169-r005**
 
@@ -5074,8 +3995,8 @@ Caused by:
 =================================== FAILURES ===================================
 _common.pyx:158: ModuleNotFoundError: No module named 'ctypes'
 =========================== short test summary info ============================
-FAILED ../1/numpy/random/tests/test_direct.py::TestSFC64::test_ctypes - Modul...
-1 failed, 8 passed, 1 skipped, 82 deselected in 0.22s
+FAILED ../upstream/numpy/random/tests/test_direct.py::TestSFC64::test_ctypes
+1 failed, 8 passed, 1 skipped, 82 deselected in 0.27s
 pytest exit code 1
 ````
 
@@ -5178,10 +4099,12 @@ INTERNALERROR>   File "/1/pluggy/_callers.py", line 167, in _multicall
 INTERNALERROR>     raise exception
 INTERNALERROR>   File "/1/pluggy/_callers.py", line 121, in _multicall
 INTERNALERROR>     res = hook_impl.function(*args)
-INTERNALERROR>   File "<string>", line 45, in pytest_runtest_logreport
+INTERNALERROR>   File "/runner.py", line 69, in pytest_runtest_logreport
+INTERNALERROR>     with open('/scratch/failures.txt','a') as errors:
+INTERNALERROR>          ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 INTERNALERROR> MemoryError
 
-5 failed, 96 passed in 2.38s
+5 failed, 96 passed in 1.93s
 pytest exit code 3
 ````
 
@@ -5194,8 +4117,8 @@ pytest exit code 3
 =================================== FAILURES ===================================
 _generator.pyx:4422: numpy.core._exceptions._ArrayMemoryError: Unable to allocate 458. MiB for an array with shape (20000000, 3) and data type float64
 =========================== short test summary info ============================
-FAILED ../1/numpy/random/tests/test_generator_mt19937.py::TestRandomDist::test_dirichlet_moderately_small_alpha
-1 failed, 208 passed, 6 skipped, 101 deselected in 1.34s
+FAILED ../upstream/numpy/random/tests/test_generator_mt19937.py::TestRandomDist::test_dirichlet_moderately_small_alpha
+1 failed, 208 passed, 6 skipped, 101 deselected in 1.37s
 pytest exit code 1
 ````
 
@@ -5207,7 +4130,7 @@ pytest exit code 1
 
 ````text
 ...............                                                          [100%]
-15 passed in 0.32s
+15 passed in 0.30s
 pytest exit code 0
 ````
 
@@ -5220,7 +4143,7 @@ pytest exit code 0
 ````text
 ........................................................................ [ 51%]
 ..............................................................sss....    [100%]
-138 passed, 3 skipped in 1.00s
+138 passed, 3 skipped in 0.94s
 pytest exit code 0
 ````
 
@@ -5234,34 +4157,7 @@ pytest exit code 0
 ........................
 ````
 
-SAT exit 1. Last checkpoint: `numpy/random/tests/test_randomstate.py::TestSetState::test_pickle`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e73e27 - libpython3.14.so!save_dict
-   17: 0x2e728e2 - libpython3.14.so!save
-   18: 0x2e73e27 - libpython3.14.so!save_dict
-   19: 0x2e728e2 - libpython3.14.so!save
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/random/tests/test_randomstate.py::TestSetState::test_pickle`.
 
 **m174-r001**
 
@@ -5272,8 +4168,8 @@ Caused by:
 =================================== FAILURES ===================================
 mtrand.pyx:4377: numpy.core._exceptions._ArrayMemoryError: Unable to allocate 22.9 MiB for an array with shape (1000000, 6) and data type int32
 =========================== short test summary info ============================
-FAILED ../1/numpy/random/tests/test_randomstate.py::test_integer_repeat[multinomial]
-1 failed, 149 passed, 4 skipped, 25 deselected in 2.29s
+FAILED ../upstream/numpy/random/tests/test_randomstate.py::test_integer_repeat[multinomial]
+1 failed, 149 passed, 4 skipped, 25 deselected in 1.89s
 pytest exit code 1
 ````
 
@@ -5285,7 +4181,7 @@ pytest exit code 1
 
 ````text
 ..............s....                                                      [100%]
-18 passed, 1 skipped in 0.36s
+18 passed, 1 skipped in 0.31s
 pytest exit code 0
 ````
 
@@ -5297,7 +4193,7 @@ pytest exit code 0
 
 ````text
 ...........                                                              [100%]
-11 passed in 0.33s
+11 passed in 0.28s
 pytest exit code 0
 ````
 
@@ -5309,7 +4205,7 @@ pytest exit code 0
 
 ````text
 ..                                                                       [100%]
-2 passed in 0.21s
+2 passed in 0.17s
 pytest exit code 0
 ````
 
@@ -5323,34 +4219,7 @@ pytest exit code 0
 .s..................................................
 ````
 
-SAT exit 1. Last checkpoint: `numpy/random/tests/test_smoke.py::TestMT19937::test_pickle`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e73e27 - libpython3.14.so!save_dict
-   17: 0x2e728e2 - libpython3.14.so!save
-   18: 0x2e73e27 - libpython3.14.so!save_dict
-   19: 0x2e728e2 - libpython3.14.so!save
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/random/tests/test_smoke.py::TestMT19937::test_pickle`.
 
 **m178-r001**
 
@@ -5361,34 +4230,7 @@ Caused by:
 ..........
 ````
 
-SAT exit 1. Last checkpoint: `numpy/random/tests/test_smoke.py::TestPhilox::test_pickle`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e73e27 - libpython3.14.so!save_dict
-   17: 0x2e728e2 - libpython3.14.so!save
-   18: 0x2e73e27 - libpython3.14.so!save_dict
-   19: 0x2e728e2 - libpython3.14.so!save
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/random/tests/test_smoke.py::TestPhilox::test_pickle`.
 
 **m178-r002**
 
@@ -5396,34 +4238,7 @@ Caused by:
 ............ss.................................................
 ````
 
-SAT exit 1. Last checkpoint: `numpy/random/tests/test_smoke.py::TestSFC64::test_pickle`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c08fd9 - libpython3.14.so!getset_get
-    1: 0x2c9427d - libpython3.14.so!_Py_type_getattro_impl
-    2: 0x2c94479 - libpython3.14.so!_Py_type_getattro
-    3: 0x2c67904 - libpython3.14.so!PyObject_GetAttr
-    4: 0x2d82cfd - libpython3.14.so!_PyEval_EvalFrameDefault
-    5: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    6: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-    7: 0x2bfa556 - libpython3.14.so!PyObject_CallOneArg
-    8: 0x2e76187 - libpython3.14.so!_Pickle_FastCall
-    9: 0x2e72af3 - libpython3.14.so!save
-   10: 0x2e77f3b - libpython3.14.so!save_reduce
-   11: 0x2e72c3a - libpython3.14.so!save
-   12: 0x2e7585e - libpython3.14.so!save_tuple
-   13: 0x2e7296a - libpython3.14.so!save
-   14: 0x2e77f76 - libpython3.14.so!save_reduce
-   15: 0x2e72c3a - libpython3.14.so!save
-   16: 0x2e740aa - libpython3.14.so!save_dict
-   17: 0x2e728e2 - libpython3.14.so!save
-   18: 0x2e73e27 - libpython3.14.so!save_dict
-   19: 0x2e728e2 - libpython3.14.so!save
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
+SAT exit 1. WebAssembly indirect call type mismatch. Last checkpoint `numpy/random/tests/test_smoke.py::TestSFC64::test_pickle`.
 
 **m178-r003**
 
@@ -5431,7 +4246,7 @@ Caused by:
 ........................................................................ [ 35%]
 ........................................................................ [ 70%]
 ............................................................             [100%]
-204 passed, 344 deselected in 1.13s
+204 passed, 344 deselected in 1.26s
 pytest exit code 0
 ````
 
@@ -5444,7 +4259,7 @@ pytest exit code 0
 ````text
 ........................................................................ [ 51%]
 ...................................................................      [100%]
-139 passed in 1.59s
+139 passed in 1.33s
 pytest exit code 0
 ````
 
@@ -5456,7 +4271,7 @@ pytest exit code 0
 
 ````text
 .                                                                        [100%]
-1 passed in 0.10s
+1 passed in 0.11s
 pytest exit code 0
 ````
 
@@ -5468,7 +4283,7 @@ pytest exit code 0
 
 ````text
 ss.....ssssssssssssssss                                                  [100%]
-5 passed, 18 skipped in 0.23s
+5 passed, 18 skipped in 0.22s
 pytest exit code 0
 ````
 
@@ -5492,7 +4307,7 @@ pytest exit code 0
 
 ````text
 ........                                                                 [100%]
-8 passed in 0.16s
+8 passed in 0.17s
 pytest exit code 0
 ````
 
@@ -5516,7 +4331,7 @@ pytest exit code 0
 
 ````text
 ..                                                                       [100%]
-2 passed in 0.16s
+2 passed in 0.14s
 pytest exit code 0
 ````
 
@@ -5529,16 +4344,16 @@ pytest exit code 0
 ````text
 .s...sFFFF.....                                                          [100%]
 =================================== FAILURES ===================================
-/1/numpy/tests/test_public_api.py:361: AssertionError: Found unexpected modules: ['numpy.distutils']
-/1/numpy/tests/test_public_api.py:427: AttributeError: module 'numpy.ctypeslib' has no attribute 'as_ctypes_type'
-/1/numpy/tests/test_public_api.py:465: AssertionError: Modules in the public API that cannot be imported: ['numpy.f2py']
+/upstream/numpy/tests/test_public_api.py:361: AssertionError: Found unexpected modules: ['numpy.distutils']
+/upstream/numpy/tests/test_public_api.py:427: AttributeError: module 'numpy.ctypeslib' has no attribute 'as_ctypes_type'
+/upstream/numpy/tests/test_public_api.py:465: AssertionError: Modules in the public API that cannot be imported: ['numpy.f2py']
 <frozen posixpath>:77: TypeError: expected str, bytes or os.PathLike object, not NoneType
 =========================== short test summary info ============================
-FAILED ../1/numpy/tests/test_public_api.py::test_all_modules_are_expected - A...
-FAILED ../1/numpy/tests/test_public_api.py::test_all_modules_are_expected_2
-FAILED ../1/numpy/tests/test_public_api.py::test_api_importable - AssertionEr...
-FAILED ../1/numpy/tests/test_public_api.py::test_array_api_entry_point - Type...
-4 failed, 9 passed, 2 skipped in 0.94s
+FAILED ../upstream/numpy/tests/test_public_api.py::test_all_modules_are_expected
+FAILED ../upstream/numpy/tests/test_public_api.py::test_all_modules_are_expected_2
+FAILED ../upstream/numpy/tests/test_public_api.py::test_api_importable - Asse...
+FAILED ../upstream/numpy/tests/test_public_api.py::test_array_api_entry_point
+4 failed, 9 passed, 2 skipped in 0.61s
 pytest exit code 1
 ````
 
@@ -5550,7 +4365,7 @@ pytest exit code 1
 
 ````text
 ..s                                                                      [100%]
-2 passed, 1 skipped in 0.22s
+2 passed, 1 skipped in 0.16s
 pytest exit code 0
 ````
 
@@ -5562,7 +4377,7 @@ pytest exit code 0
 
 ````text
 xxxs                                                                     [100%]
-1 skipped, 3 xfailed in 0.22s
+1 skipped, 3 xfailed in 0.17s
 pytest exit code 0
 ````
 
@@ -5575,10 +4390,10 @@ pytest exit code 0
 ````text
 F                                                                        [100%]
 =================================== FAILURES ===================================
-/1/numpy/tests/test_warnings.py:35: AttributeError: 'Constant' object has no attribute 's'
+/upstream/numpy/tests/test_warnings.py:35: AttributeError: 'Constant' object has no attribute 's'
 =========================== short test summary info ============================
-FAILED ../1/numpy/tests/test_warnings.py::test_warning_calls - AttributeError...
-1 failed in 0.16s
+FAILED ../upstream/numpy/tests/test_warnings.py::test_warning_calls - Attribu...
+1 failed in 0.11s
 pytest exit code 1
 ````
 
@@ -5591,10 +4406,10 @@ pytest exit code 1
 ````text
 F                                                                        [100%]
 =================================== FAILURES ===================================
-/1/numpy/typing/tests/test_isfile.py:32: AssertionError
+/upstream/numpy/typing/tests/test_isfile.py:32: AssertionError
 =========================== short test summary info ============================
-FAILED ../1/numpy/typing/tests/test_isfile.py::TestIsFile::test_isfile - Asse...
-1 failed in 0.21s
+FAILED ../upstream/numpy/typing/tests/test_isfile.py::TestIsFile::test_isfile
+1 failed in 0.17s
 pytest exit code 1
 ````
 
@@ -5606,7 +4421,7 @@ pytest exit code 1
 
 ````text
 .....................x...                                                [100%]
-24 passed, 1 xfailed in 0.19s
+24 passed, 1 xfailed in 0.17s
 pytest exit code 0
 ````
 
@@ -5623,218 +4438,9 @@ ______________ ERROR collecting numpy/typing/tests/test_typing.py ______________
 E   pytest.PytestRemovedIn9Warning: Marks applied to fixtures have no effect
     See docs: https://docs.pytest.org/en/stable/deprecations.html#applying-a-mark-to-a-fixture-function
 =========================== short test summary info ============================
-ERROR ../1/numpy/typing/tests/test_typing.py - pytest.PytestRemovedIn9Warning...
-1 error in 0.10s
+ERROR ../upstream/numpy/typing/tests/test_typing.py - pytest.PytestRemovedIn9...
+1 error in 0.11s
 pytest exit code 1
 ````
 
 </details>
-
-### Individual retries
-
-**numpy/core/tests/test_mem_overlap.py::test_may_share_memory_easy_fuzz**
-
-````text
-.                                                                        [100%]
-1 passed in 27.43s
-pytest exit code 0
-````
-
-**numpy/core/tests/test_mem_overlap.py::TestUFunc::test_unary_ufunc_call_fuzz**
-
-````text
-.                                                                        [100%]
-1 passed in 11.56s
-pytest exit code 0
-````
-
-**numpy/core/tests/test_half.py::TestHalf::test_half_conversion_rounding[float32-up-down]**
-
-````text
-.                                                                        [100%]
-1 passed in 0.24s
-pytest exit code 0
-````
-
-**numpy/core/tests/test_half.py::TestHalf::test_half_ufuncs**
-
-````text
-.                                                                        [100%]
-1 passed in 0.26s
-pytest exit code 0
-````
-
-**numpy/ma/tests/test_core.py::TestMaskedArrayArithmetic::test_comparisons_for_numeric[ge-None-F-h]**
-
-````text
-.                                                                        [100%]
-1 passed in 0.48s
-pytest exit code 0
-````
-
-### Diagnostic output excluded from the totals
-
-<details><summary>Original demo, whole-suite collection</summary>
-
-**full-original**
-
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `no recorded test or collector`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x1b907d4 - libpython3.14.so!cfunction_call
-    1: 0x1b296b0 - libpython3.14.so!_PyObject_MakeTpCall
-    2: 0x1b2a08a - libpython3.14.so!PyObject_Vectorcall
-    3: 0x1cac59f - libpython3.14.so!_PyEval_EvalFrameDefault
-    4: 0x1cb7dd3 - libpython3.14.so!_PyEval_Vector
-    5: 0x1c9deb4 - libpython3.14.so!builtin___build_class__
-    6: 0x1b8fe1f - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-    7: 0x1b2a09f - libpython3.14.so!PyObject_Vectorcall
-    8: 0x1cac59f - libpython3.14.so!_PyEval_EvalFrameDefault
-    9: 0x1ca3d49 - libpython3.14.so!PyEval_EvalCode
-   10: 0x1c9f664 - libpython3.14.so!builtin_exec
-   11: 0x1b8fe1f - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   12: 0x1b29f1d - libpython3.14.so!_PyVectorcall_Call
-   13: 0x1b2a1c5 - libpython3.14.so!_PyObject_Call
-   14: 0x1b2a26a - libpython3.14.so!PyObject_Call
-   15: 0x1ca9785 - libpython3.14.so!_PyEval_EvalFrameDefault
-   16: 0x1cb7dd3 - libpython3.14.so!_PyEval_Vector
-   17: 0x1b2a43f - libpython3.14.so!_PyFunction_Vectorcall
-   18: 0x1b297fc - libpython3.14.so!_PyObject_VectorcallDictTstate
-   19: 0x1b2a730 - libpython3.14.so!_PyObject_Call_Prepend
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
-
-</details>
-
-<details><summary>Test-enabled companion, initial debugging-plugin import</summary>
-
-**full-native**
-
-````text
-INTERNALERROR> Traceback (most recent call last):
-INTERNALERROR>   File "/1/_pytest/main.py", line 285, in wrap_session
-INTERNALERROR>     config._do_configure()
-INTERNALERROR>     ~~~~~~~~~~~~~~~~~~~~^^
-INTERNALERROR>   File "/1/_pytest/config/__init__.py", line 1119, in _do_configure
-INTERNALERROR>     self.hook.pytest_configure.call_historic(kwargs=dict(config=self))
-INTERNALERROR>     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
-INTERNALERROR>   File "/1/pluggy/_hooks.py", line 534, in call_historic
-INTERNALERROR>     res = self._hookexec(self.name, self._hookimpls.copy(), kwargs, False)
-INTERNALERROR>   File "/1/pluggy/_manager.py", line 120, in _hookexec
-INTERNALERROR>     return self._inner_hookexec(hook_name, methods, kwargs, firstresult)
-INTERNALERROR>            ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-INTERNALERROR>   File "/1/pluggy/_callers.py", line 167, in _multicall
-INTERNALERROR>     raise exception
-INTERNALERROR>   File "/1/pluggy/_callers.py", line 121, in _multicall
-INTERNALERROR>     res = hook_impl.function(*args)
-INTERNALERROR>   File "/1/_pytest/debugging.py", line 66, in pytest_configure
-INTERNALERROR>     import pdb
-INTERNALERROR> ModuleNotFoundError: No module named 'pdb'
-pytest exit code 3
-````
-
-</details>
-
-<details><summary>Test-enabled companion, whole-suite collection</summary>
-
-**full-native2**
-
-No pytest terminal output was flushed.
-
-
-SAT exit 1. Last checkpoint: `no recorded test or collector`.
-
-````text
-Error: error while executing at wasm backtrace:
-    0: 0x2c60a18 - libpython3.14.so!cfunction_call
-    1: 0x2bf98f4 - libpython3.14.so!_PyObject_MakeTpCall
-    2: 0x2bfa2ce - libpython3.14.so!PyObject_Vectorcall
-    3: 0x2d7c7e3 - libpython3.14.so!_PyEval_EvalFrameDefault
-    4: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-    5: 0x2d6e0f8 - libpython3.14.so!builtin___build_class__
-    6: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-    7: 0x2bfa2e3 - libpython3.14.so!PyObject_Vectorcall
-    8: 0x2d7c7e3 - libpython3.14.so!_PyEval_EvalFrameDefault
-    9: 0x2d73f8d - libpython3.14.so!PyEval_EvalCode
-   10: 0x2d6f8a8 - libpython3.14.so!builtin_exec
-   11: 0x2c60063 - libpython3.14.so!cfunction_vectorcall_FASTCALL_KEYWORDS
-   12: 0x2bfa161 - libpython3.14.so!_PyVectorcall_Call
-   13: 0x2bfa409 - libpython3.14.so!_PyObject_Call
-   14: 0x2bfa4ae - libpython3.14.so!PyObject_Call
-   15: 0x2d799c9 - libpython3.14.so!_PyEval_EvalFrameDefault
-   16: 0x2d88017 - libpython3.14.so!_PyEval_Vector
-   17: 0x2bfa683 - libpython3.14.so!_PyFunction_Vectorcall
-   18: 0x2bf9a40 - libpython3.14.so!_PyObject_VectorcallDictTstate
-   19: 0x2bfa974 - libpython3.14.so!_PyObject_Call_Prepend
-
-Caused by:
-    wasm trap: indirect call type mismatch
-````
-
-</details>
-
-<details><summary>F2PY after mounting guest stdlib sources</summary>
-
-**diagnose-f2py-reason**
-
-````text
-s                                                                        [100%]
-=========================== short test summary info ============================
-SKIPPED [1] ../1/numpy/f2py/tests/test_block_docstring.py:11: No C compiler available
-1 skipped in 0.62s
-pytest exit code 0
-````
-
-</details>
-
-<details><summary>ctypes after mounting guest stdlib sources</summary>
-
-**diagnose-ctypes**
-
-````text
-
-==================================== ERRORS ====================================
-_________ ERROR collecting numpy/core/tests/test_casting_unittests.py __________
-ImportError while importing test module '/1/numpy/core/tests/test_casting_unittests.py'.
-Hint: make sure your test modules/packages have valid Python names.
-Traceback:
-/python/importlib/__init__.py:88: in import_module
-    ???
-/1/numpy/core/tests/test_casting_unittests.py:13: in <module>
-    import ctypes
-/stdlib/ctypes/__init__.py:8: in <module>
-    from _ctypes import Union, Structure, Array
-E   ModuleNotFoundError: No module named '_ctypes'
-=========================== short test summary info ============================
-ERROR ../1/numpy/core/tests/test_casting_unittests.py
-1 error in 0.55s
-pytest exit code 1
-````
-
-</details>
-
-**Capability probe in the test-enabled guest**
-
-````text
-multiprocessing ModuleNotFoundError No module named 'multiprocessing'
-_multiprocessing ModuleNotFoundError No module named '_multiprocessing'
-ctypes ModuleNotFoundError No module named 'ctypes'
-_ctypes ModuleNotFoundError No module named '_ctypes'
-mmap ModuleNotFoundError No module named 'mmap'
-distutils ModuleNotFoundError No module named 'distutils'
-fileinput ModuleNotFoundError No module named 'fileinput'
-_ast_unparse ModuleNotFoundError No module named '_ast_unparse'
-code ModuleNotFoundError No module named 'code'
-pdb ModuleNotFoundError No module named 'pdb'
-subprocess imported
-scipy ModuleNotFoundError No module named 'scipy'
-mypy ModuleNotFoundError No module named 'mypy'
-os.fork False
-thread.start RuntimeError can't start new thread
-````

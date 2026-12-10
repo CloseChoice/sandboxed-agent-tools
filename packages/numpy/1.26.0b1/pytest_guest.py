@@ -1,5 +1,7 @@
 """Executed in the WASI guest; targets is supplied by the host runner."""
 import contextlib
+import importlib.util
+from pathlib import Path
 import os
 import sys
 import tempfile
@@ -18,10 +20,36 @@ for root in ['/1']:
         directory = root + '/' + name.replace('.', '/')
         if os.path.isdir(directory) and directory not in module.__path__:
             module.__path__ = [*module.__path__, directory]
+# pytest can resolve a test through the component's in-memory wheel finder,
+# even with an explicit filename. Resolve upstream tests and fixtures first.
+class TaggedTests:
+    def find_spec(self, fullname, path=None, target=None):
+        parts = fullname.split(".")
+        leaf = parts[-1]
+        if parts[0] != "numpy" or not ("tests" in parts or leaf == "conftest"
+                or leaf.startswith("test_") or leaf.endswith("_test")):
+            return None
+        base = Path("/upstream").joinpath(*parts)
+        for source in (base / "__init__.py", base.with_suffix(".py")):
+            if source.is_file():
+                return importlib.util.spec_from_file_location(fullname, source)
+        raise ModuleNotFoundError(fullname, name=fullname)
+
+
+sys.meta_path.insert(0, TaggedTests())
 with open('/scratch/pytest.txt','w',buffering=1) as output, contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
     try:
         import pytest
         class Progress:
+            def pytest_sessionstart(self, session):
+                fixture = sys.modules.get("numpy.conftest")
+                if getattr(fixture, "__file__", None) != "/upstream/numpy/conftest.py":
+                    raise RuntimeError("pytest did not load the tagged NumPy conftest")
+
+            def pytest_itemcollected(self, item):
+                if item.module.__file__ != str(item.path) or not item.path.is_relative_to("/upstream"):
+                    raise RuntimeError(f"unexpected test origin {item.module.__file__} for {item.path}")
+
             def pytest_collection_modifyitems(self, config, items):
                 if os.path.exists('/scratch/remaining.txt'):
                     with open('/scratch/remaining.txt') as f: selected = set(f.read().splitlines())
@@ -47,7 +75,7 @@ with open('/scratch/pytest.txt','w',buffering=1) as output, contextlib.redirect_
                     with open('/scratch/collection-errors.txt','a') as f: print(report.nodeid, report.longrepr, file=f)
         args=['-q','--assert=plain','--color=no','--capture=sys','--tb=line','--continue-on-collection-errors',
               '-p','no:debugging','-p','no:cacheprovider','-p','no:faulthandler','-p','_hypothesis_pytestplugin',
-              '--log-file=/scratch/pytest.log','--basetemp=/scratch/basetemp','-c','/1/pytest.ini', *targets]
+              '--log-file=/scratch/pytest.log','--basetemp=/scratch/basetemp','--import-mode=importlib','-c','/upstream/pytest.ini', *targets]
         rc=int(pytest.main(args,plugins=[Progress()]))
         print('pytest exit code',rc)
     except BaseException:

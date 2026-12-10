@@ -1,63 +1,76 @@
 """Run the pinned NumPy suite in a test-enabled SAT environment; retain pytest output per module."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import signal
 import subprocess
 import sys
-import tarfile
 import time
-import urllib.request
 import zipfile
 
 HERE = Path(__file__).resolve().parent
-CATALOG = HERE.parents[1]
 REV = "7bc18034031f32e5d03bb646c472dabd1623e9d5"
-SOURCE_SHA256 = "9a34aaef957033ff8a3a865e8f0172eb7de4cf4c2891195a56c13e915fb86014"
+LOGGER = Path.home() / ".codex/skills/sat/scripts/run_sat.py"
 
 
-def prepare(work, source):
-    sys.path.insert(0, str(CATALOG.parent / "sat/src"))
-    from local_wheels import stage
-    wheels = work / "wheels"
-    wheels.mkdir()
-    os.environ.setdefault("SAT_WHEEL_INDEX", "https://pypi.org/simple")
-    os.environ.setdefault("SAT_WHEEL_EXTRA", "")
-    stage(CATALOG, wheels, ["pytest==8.4.2,hypothesis==6.140.0"])
-    if source is None:
-        source = work / "numpy-source.tar.gz"
-        urllib.request.urlretrieve(f"https://codeload.github.com/numpy/numpy/tar.gz/{REV}", source)
-    with source.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != SOURCE_SHA256:
-            raise ValueError("unexpected upstream test source digest")
-    suite = work / "suite"
-    with tarfile.open(source, "r:gz") as archive:
-        for member in archive:
-            parts = Path(member.name).parts
-            if len(parts) < 2 or parts[0] != f"numpy-{REV}" or not member.isfile():
+def sat_command(args):
+    command = [sys.executable, str(LOGGER), "--"] if LOGGER.is_file() else [str(args.sat)]
+    return command, dict(os.environ, SAT_BINARY=str(args.sat), SAT_HOME=str(args.registry))
+
+
+def prepare(args):
+    # The snapshot contains the pure Python files used to build this environment.
+    # Restore them at their build-time paths for runtime resource lookups.
+    export = """import json, sys, shutil, numpy
+archive = next(f.archive for f in sys.meta_path if hasattr(f, 'archive'))
+archive.fp.seek(0)
+with open('/export/sources.zip', 'wb') as out:
+    shutil.copyfileobj(archive.fp, out)
+print(json.dumps([numpy.__version__, numpy.version.git_revision]))
+"""
+    runtime = args.work / "runtime"
+    runtime.mkdir()
+    cmd, env = sat_command(args)
+    output = subprocess.check_output(cmd + [args.env, "-c", export, "--read-write",
+                                            f"{runtime}::/export"], env=env, text=True)
+    version, revision = json.loads(output.strip())
+    tag = "v" + version
+    if args.source is None:
+        args.source = args.work / "src" / "numpy"
+        args.source.parent.mkdir()
+        subprocess.run(["sh", str(HERE / "shallow_clone.sh"), version, str(args.source)], check=True)
+    args.source = args.source.resolve()
+
+    def git(*options):
+        return subprocess.check_output(["git", "-C", str(args.source), *options], text=True).strip()
+
+    head = git("rev-parse", "HEAD")
+    if (head != REV or head != revision or head != git("rev-parse", f"refs/tags/{tag}^{{commit}}")
+            or git("rev-parse", "--is-shallow-repository") != "true" or git("rev-list", "--count", "HEAD") != "1"
+            or git("status", "--porcelain", "--ignored", "--untracked-files=all")):
+        raise ValueError(f"expected a clean shallow checkout of {tag} at the installed revision {revision}")
+    source_info = dict(version=version, tag=tag, commit=head, installed_git_revision=revision)
+    (args.work / "source.json").write_text(json.dumps(source_info, indent=2) + "\n")
+
+    archive = runtime / "sources.zip"
+    with zipfile.ZipFile(archive) as wheel:
+        for member in wheel.infolist():
+            path = Path(member.filename)
+            if path.parts[0] == "numpy" and ("tests" in path.parts or path.name == "conftest.py"
+                    or path.match("test_*.py") or path.match("*_test.py")):
                 continue
-            path = Path(*parts[1:])
-            if ".." in path.parts:
-                raise ValueError("invalid test source path")
-            if path.name == "pytest.ini" and len(path.parts) == 1 or (
-                path.parts[0] == "numpy" and ("tests" in path.parts or path.name == "conftest.py"
-                                               or path.name.startswith("test_") or path.name.endswith("_test.py"))
-            ):
-                target = suite / path
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with target.open("wb") as out:
-                    shutil.copyfileobj(archive.extractfile(member), out)
-    # Restore the actual installed package paths used by pytest and by tests
-    # looking up fixtures relative to numpy.__file__. The Wasm extensions in
-    # the installed interpreter are the ones that run.
-    for archive in [HERE / "package.wasm", *sorted(wheels.glob("*.whl"))]:
-        with zipfile.ZipFile(archive) as wheel:
-            wheel.extractall(suite)
-    return suite
+            wheel.extract(member, runtime)
+    archive.unlink()
+    # CPython locates lazily imported extension modules by their on-disk names.
+    # The source bundle omits these shared libraries, including NumPy's test helpers.
+    with zipfile.ZipFile(HERE / "package.wasm") as wheel:
+        for member in wheel.infolist():
+            if member.filename.endswith(".so"):
+                wheel.extract(member, runtime)
+    files = (Path(f) for f in git("ls-files", "-z", "--", "numpy").split("\0") if f)
+    return sorted(f.as_posix() for f in files if f.match("test_*.py") or f.match("*_test.py"))
 
 
 def lines(path):
@@ -71,10 +84,9 @@ def attempt(args, scratch, module, remaining):
     guest = HERE / "pytest_guest.py"
     code = f"targets={[module]!r}\nexec(compile(open('/runner.py','rb').read(),'/runner.py','exec'))"
     flags = [args.env, "-c", code, "--read", f"{guest}::/runner.py",
-             "--read", f"{args.work / 'suite'}::/1", "--read-write", f"{scratch}::/scratch"]
-    logger = Path.home() / ".codex/skills/sat/scripts/run_sat.py"
-    cmd = [sys.executable, str(logger), "--"] if logger.is_file() else [str(args.sat)]
-    env = dict(os.environ, SAT_BINARY=str(args.sat), SAT_HOME=str(args.registry))
+             "--read", f"{args.work / 'runtime'}::/1", "--read", f"{args.source}::/upstream",
+             "--read-write", f"{scratch}::/scratch"]
+    cmd, env = sat_command(args)
     started = time.monotonic()
     with (scratch / "sat.txt").open("w") as out:
         proc = subprocess.Popen(cmd + flags, env=env, stdout=out, stderr=subprocess.STDOUT,
@@ -84,7 +96,7 @@ def attempt(args, scratch, module, remaining):
         except subprocess.TimeoutExpired:
             if os.name == "posix":
                 os.killpg(proc.pid, signal.SIGKILL)
-            elif logger.is_file():
+            elif LOGGER.is_file():
                 subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], check=False)
             else:
                 proc.kill()
@@ -123,7 +135,7 @@ def run_module(args, key, module):
             break
         index += 1
     for i, node in enumerate(sorted(isolate)):
-        attempt(args, args.work / "logs" / f"{key}-isolated{i:03}", "/1/" + node, None)
+        attempt(args, args.work / "logs" / f"{key}-isolated{i:03}", "/upstream/" + node, None)
 
 
 def main():
@@ -131,19 +143,18 @@ def main():
     parser.add_argument("--sat", type=Path, required=True)
     parser.add_argument("--registry", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True, help="new directory for inputs and test output")
-    parser.add_argument("--source", type=Path, help="previously downloaded pinned NumPy source archive")
+    parser.add_argument("--source", type=Path, help="reuse a pristine depth-one checkout of the installed NumPy release tag")
     parser.add_argument("--module", help="run one module, e.g. numpy/lib/tests/test_mixins.py")
     parser.add_argument("--env", default="numpy-pytest")
     parser.add_argument("--jobs", type=int, default=4)
     args = parser.parse_args()
     args.work, args.registry, args.sat = (v.resolve() for v in (args.work, args.registry, args.sat))
     args.work.mkdir()
-    suite = prepare(args.work, args.source)
+    files = prepare(args)
     (args.work / "logs").mkdir()
-    modules = {f"m{i:03}": "/1/" + path.relative_to(suite).as_posix()
-               for i, path in enumerate(sorted((suite / "numpy").rglob("test_*.py")))}
+    modules = {f"m{i:03}": "/upstream/" + path for i, path in enumerate(files)}
     if args.module:
-        modules = {key: value for key, value in modules.items() if value == "/1/" + args.module}
+        modules = {key: value for key, value in modules.items() if value == "/upstream/" + args.module}
         if not modules:
             parser.error("module was not found in the pinned NumPy suite")
     (args.work / "manifest.json").write_text(json.dumps(modules, indent=2))
