@@ -56,10 +56,8 @@ def build_numpy(work, jobs):
     )
     wheel = installed_wheel(source, stage / "site/numpy", work)
     output = package("numpy", VERSION, wheel)
-    shutil.copyfile(output, HERE / "package.wasm")
     shutil.copyfile(output, HERE / f"numpy_{VERSION}.wasm")
-    for destination in [HERE / "package.wasm.sha256", HERE / f"numpy_{VERSION}.wasm.sha256"]:
-        shutil.copyfile(output.with_suffix(".wasm.sha256"), destination)
+    shutil.copyfile(output.with_suffix(".wasm.sha256"), HERE / f"numpy_{VERSION}.wasm.sha256")
     shutil.copyfile(output.with_name(f"numpy_{VERSION}_dependencies.toml"),
                     HERE / f"numpy_{VERSION}_dependencies.toml")
 

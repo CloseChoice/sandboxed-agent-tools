@@ -172,7 +172,7 @@ def main():
         raise RuntimeError(f"Unexpected NumPy revision {revision}")
     work = HERE.parents[3] / "sat/target/numpy-example" / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     work.mkdir(parents=True)
-    with zipfile.ZipFile(HERE / "package.wasm") as wheel:
+    with zipfile.ZipFile(HERE / "numpy_2.5.5.wasm") as wheel:
         for member in wheel.namelist():
             path = Path(member)
             if path.parts[0] == "numpy" and not (
