@@ -250,6 +250,9 @@ The recipe verifies a pinned upstream WASI port containing NumPy 1.26.0b1's CPyt
 3.14 extensions. The other example package, idna 3.10, comes from a pure-Python wheel.
 The recipe builder uses Python 3.11+ and the installer uses host Python with pip.
 
+To compile the NumPy extensions locally, follow the [NumPy source build](../packages/numpy/1.26.0b1/BUILD.md).
+It creates a separate package catalog from the pinned NumPy and CPython source trees.
+
 ```sh
 cargo build --locked --manifest-path sat/Cargo.toml
 python3 packages/build.py packages/numpy/1.26.0b1/recipe.toml
