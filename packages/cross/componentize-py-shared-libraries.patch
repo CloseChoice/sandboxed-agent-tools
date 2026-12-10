@@ -1,0 +1,41 @@
+--- a/src/prelink.rs
++++ b/src/prelink.rs
+@@ -151,10 +151,20 @@
+                 .unwrap()
+                 .replace('\\', "/");
+ 
++            let support_library = path.starts_with("sat-native/");
++            let library_name = if support_library {
++                library.file_name().unwrap().to_string_lossy().into_owned()
++            } else {
++                format!("/{index}/{path}")
++            };
++            anyhow::ensure!(
++                !libraries.iter().any(|entry| entry.name == library_name),
++                "duplicate WASM shared library: {library_name}"
++            );
+             libraries.push(Library {
+-                name: format!("/{index}/{path}"),
++                name: library_name,
+                 module: fs::read(library).with_context(|| library.display().to_string())?,
+-                dl_openable: true,
++                dl_openable: !support_library,
+             });
+         }
+     }
+@@ -242,9 +252,12 @@
+             search_directory(root, &entry?.path(), libraries, configs, modules_seen)?;
+         }
+     } else if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+-        if NATIVE_EXTENSION_SUFFIXES
+-            .iter()
+-            .any(|suffix| name.ends_with(suffix))
++        let support_library = path.parent() == Some(root.join("sat-native").as_path())
++            && name.ends_with(".so");
++        if (support_library
++            || NATIVE_EXTENSION_SUFFIXES
++                .iter()
++                .any(|suffix| name.ends_with(suffix)))
+             && is_wasm_file(path)
+         {
+             libraries.push(path.to_owned());

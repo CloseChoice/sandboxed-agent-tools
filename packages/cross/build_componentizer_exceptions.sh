@@ -12,9 +12,11 @@ if [ ! -e "$src" ]; then
     git clone --depth 1 --branch v0.25.0 https://github.com/bytecodealliance/componentize-py.git "$src"
 fi
 test "$(git -C "$src" rev-parse HEAD)" = c0949b19d464f5d70bc1051195a3ae0e6a012df9
-if ! git -C "$src" apply --reverse --check "$here/componentize-py-exceptions.patch" 2>/dev/null; then
-    git -C "$src" apply "$here/componentize-py-exceptions.patch"
-fi
+for patch in componentize-py-exceptions.patch componentize-py-shared-libraries.patch; do
+    if ! git -C "$src" apply --reverse --check "$here/$patch" 2>/dev/null; then
+        git -C "$src" apply "$here/$patch"
+    fi
+done
 python3 -m venv "$builder"
 "$builder/bin/python" -m pip --isolated install --only-binary=:all: componentize-py==0.25.0
 cargo build --manifest-path "$src/Cargo.toml" --locked --release --bin componentize-py
