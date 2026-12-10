@@ -245,7 +245,35 @@ and sandbox; no host-Python execution path is added to SAT.
 
 ### Build a Python environment
 
-Configure one or more trusted package indexes in `SAT_HOME/python-registries.toml`:
+For the local package folder, build the NumPy artifact once from the repository root.
+The recipe verifies a pinned upstream WASI port containing NumPy 1.26.0b1's CPython
+3.14 extensions. The other example package, idna 3.10, comes from a pure-Python wheel.
+The recipe builder uses Python 3.11+ and the installer uses host Python with pip.
+
+```sh
+cargo build --locked --manifest-path sat/Cargo.toml
+python3 packages/build.py packages/numpy/1.26.0b1/recipe.toml
+export SAT_PYTHON_PACKAGES="$PWD/packages"
+sat/target/debug/sat python-venv install 'numpy==1.26.0b1,idna==3.10' --name demo
+sat/target/debug/sat demo -c 'import numpy as np, idna; print(np.arange(3).sum(), idna.encode("bücher.de"))'
+```
+
+`--packages-dir PATH` overrides `SAT_PYTHON_PACKAGES` for one install. Pass exact
+pins separated by commas or spaces. Each pin, including a transitive dependency,
+uses `NAME/VERSION/package.wasm` when available. `generic.txt` lists the exact
+versions SAT may fetch as universal wheels, one per line. A purely Python package
+needs only an entry there. The installer evaluates dependency markers for the WASI
+guest. If several local versions match a dependency, pin the desired version.
+
+The local artifact is a data-only Wasm module with a `sat.python.wheel.v1` custom
+section holding a `cp314-cp314-wasm32_wasi` wheel. The environment builder links
+the packaged extensions into a shared interpreter and snapshots Python sources
+and package data for lazy imports. Once generated, the local folder can be copied
+to another machine running the same builder. Rebuild the artifact with
+`--source /path/to/numpy-wasi.tar.gz` to reuse a downloaded input.
+
+Local-folder installs default to public PyPI. For a custom index, or the original
+wheel-only workflow without a package folder, configure `SAT_HOME/python-registries.toml`:
 
 ```toml
 [registries.pypi]

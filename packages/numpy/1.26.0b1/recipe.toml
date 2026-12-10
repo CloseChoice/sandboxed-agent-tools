@@ -1,0 +1,7 @@
+name = "numpy"
+version = "1.26.0b1"
+# Built by dicej/wasi-wheels from NumPy revision 7bc18034031f32e5d03bb646c472dabd1623e9d5.
+source = "https://github.com/dicej/wasi-wheels/releases/download/v0.0.2/numpy-wasi.tar.gz"
+sha256 = "e393772d546091f3995837f75f99d4c693509ae08fe7ae407dd8169163c0574d"
+tag = "cp314-cp314-wasm32_wasi"
+requires = []

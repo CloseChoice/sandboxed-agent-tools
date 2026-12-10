@@ -54,8 +54,15 @@ fn scratch() -> Result<Scratch> {
     bail!("could not allocate a unique Python build directory")
 }
 
-fn registry(name: &str) -> Result<Registry> {
+fn registry(name: &str, local_catalog: bool) -> Result<Registry> {
     let path = crate::home()?.join("python-registries.toml");
+    if local_catalog && name == "pypi" && !path.try_exists()? {
+        return Ok(Registry {
+            index_url: Some("https://pypi.org/simple".into()),
+            index_url_env: None,
+            extra_index_urls: vec![],
+        });
+    }
     let text = fs::read_to_string(&path).with_context(|| {
         format!(
             "read {}; configure Python registries in SAT_HOME/python-registries.toml",
@@ -311,6 +318,7 @@ fn cache_key(
     index: &str,
     wheels: &str,
     name: &str,
+    local_packages: bool,
 ) -> String {
     let mut normalized = requirements.to_vec();
     normalized.sort();
@@ -327,10 +335,24 @@ fn cache_key(
     hash.update(include_bytes!("../../python-example/app.py"));
     hash.update(include_bytes!("../../python-example/wit/world.wit"));
     hash.update(include_bytes!("../../python-example/policy.toml"));
+    if local_packages {
+        hash.update(b"local-python-packages-v1");
+        hash.update(include_bytes!("python_package_resources.py"));
+        hash.update(include_bytes!("local_wheels.py"));
+    }
     format!("{:x}", hash.finalize())
 }
 
 pub fn build(requirements: &[String], name: &str, registry_name: &str) -> Result<Vec<u8>> {
+    build_with_packages(requirements, name, registry_name, None)
+}
+
+pub fn build_with_packages(
+    requirements: &[String],
+    name: &str,
+    registry_name: &str,
+    packages_dir: Option<&Path>,
+) -> Result<Vec<u8>> {
     ensure!(
         crate::metadata::valid_name(name),
         "invalid Python environment name"
@@ -350,7 +372,10 @@ pub fn build(requirements: &[String], name: &str, registry_name: &str) -> Result
             "each requirement must be a single line"
         );
     }
-    let registry = registry(registry_name)?;
+    let packages = packages_dir
+        .map(Path::to_owned)
+        .or_else(|| std::env::var_os("SAT_PYTHON_PACKAGES").map(PathBuf::from));
+    let registry = registry(registry_name, packages.is_some())?;
     let (componentizer, builder_root) = builder()?;
     let builder_metadata = builder_metadata(&builder_root)
         .context("Python environment builds require the pinned componentize-py 0.25.0 builder")?;
@@ -364,34 +389,50 @@ pub fn build(requirements: &[String], name: &str, registry_name: &str) -> Result
     fs::create_dir_all(&site)?;
     fs::create_dir_all(&work)?;
 
-    let mut download = Command::new(if cfg!(windows) { "python" } else { "python3" });
-    download
-        .args([
-            "-m",
-            "pip",
-            "--isolated",
-            "download",
-            "--only-binary=:all:",
-            "--platform",
-            "any",
-            "--python-version",
-            "3.14",
-            "--implementation",
-            "py",
-            "--abi",
-            "none",
-            "--dest",
-        ])
-        .arg(&wheels)
-        .arg("--index-url")
-        .arg(registry.index_url.as_deref().unwrap());
-    for url in registry.extra_index_urls {
-        download.arg("--extra-index-url").arg(url);
-    }
     let mut normalized_requirements = requirements.to_vec();
     normalized_requirements.sort();
-    download.args(&normalized_requirements);
-    run(&mut download, "wheel-only Python dependency download")?;
+    let mut download = Command::new(python());
+    if let Some(folder) = &packages {
+        download
+            .args(["-I", "-c", include_str!("local_wheels.py")])
+            .arg(folder)
+            .arg(&wheels)
+            .arg(work.join("sources.zip"))
+            .args(requirements)
+            .env("SAT_WHEEL_INDEX", registry.index_url.as_deref().unwrap())
+            .env("SAT_WHEEL_EXTRA", registry.extra_index_urls.join("\n"));
+        run(&mut download, "local Python package resolution")?;
+        // The resolved filenames normalize both separate and comma-separated pins.
+        normalized_requirements = fs::read_dir(&wheels)?
+            .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
+            .collect::<std::io::Result<_>>()?;
+    } else {
+        download
+            .args([
+                "-m",
+                "pip",
+                "--isolated",
+                "download",
+                "--only-binary=:all:",
+                "--platform",
+                "any",
+                "--python-version",
+                "3.14",
+                "--implementation",
+                "py",
+                "--abi",
+                "none",
+                "--dest",
+            ])
+            .arg(&wheels)
+            .arg("--index-url")
+            .arg(registry.index_url.as_deref().unwrap());
+        for url in registry.extra_index_urls {
+            download.arg("--extra-index-url").arg(url);
+        }
+        download.args(&normalized_requirements);
+        run(&mut download, "wheel-only Python dependency download")?;
+    }
 
     let wheels_hash = wheel_fingerprint(&wheels)?;
     let cache = crate::home()?.join(".cache/python-venv");
@@ -402,6 +443,7 @@ pub fn build(requirements: &[String], name: &str, registry_name: &str) -> Result
         registry.index_url.as_deref().unwrap(),
         &wheels_hash,
         name,
+        packages.is_some(),
     );
     let cached = cache.join(format!("{key}.wasm"));
     if let Ok(bytes) = fs::read(&cached) {
@@ -426,8 +468,25 @@ pub fn build(requirements: &[String], name: &str, registry_name: &str) -> Result
         ])
         .arg(&site)
         .arg("--find-links")
-        .arg(&wheels)
-        .args(&normalized_requirements);
+        .arg(&wheels);
+    if packages.is_some() {
+        install.args([
+            "--no-deps",
+            "--platform",
+            "wasm32_wasi",
+            "--python-version",
+            "3.14",
+            "--implementation",
+            "cp",
+            "--abi",
+            "cp314",
+        ]);
+        for filename in &normalized_requirements {
+            install.arg(wheels.join(filename));
+        }
+    } else {
+        install.args(&normalized_requirements);
+    }
     run(&mut install, "Python wheel installation")?;
 
     let modules = import_names(&site)?;
@@ -442,10 +501,19 @@ pub fn build(requirements: &[String], name: &str, registry_name: &str) -> Result
         .collect::<Vec<_>>()
         .join("\n");
     let app = app.replace("import wit_world", "# Process Python startup hooks from mounted package paths inside the WASI guest.\nimport site\nfor _sat_path in list(sys.path):\n    if _sat_path and __import__('os').path.isdir(_sat_path):\n        site.addsitedir(_sat_path)\n\nimport wit_world");
+    let resources = if packages.is_some() {
+        fs::write(
+            work.join("sat_package_resources.py"),
+            include_str!("python_package_resources.py"),
+        )?;
+        "import sat_package_resources\nsat_package_resources.install()\n"
+    } else {
+        ""
+    };
     fs::write(
         work.join("app.py"),
         format!(
-            "{app}\n# Installed package imports are initialized inside the WASI guest.\n{imports}\n"
+            "{app}\n# Installed package imports are initialized inside the WASI guest.\n{imports}\n{resources}"
         ),
     )?;
     fs::create_dir_all(work.join("wit"))?;

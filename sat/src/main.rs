@@ -85,9 +85,9 @@ enum DashboardAction {
 
 #[derive(Subcommand)]
 enum PythonVenvAction {
-    /// Install wheel-only Python requirements into a new WASI component.
+    /// Build a named WASI Python environment from wheels and optional local packages.
     Install {
-        /// Requirements, e.g. 'numpy==2.2.0' (repeatable).
+        /// Local catalog pins may be separate or comma-separated.
         #[arg(required = true)]
         requirements: Vec<String>,
         /// Name under which SAT registers the resulting Python tool.
@@ -96,6 +96,9 @@ enum PythonVenvAction {
         /// Registry name from SAT_HOME/python-registries.toml.
         #[arg(long, default_value = "pypi")]
         registry: String,
+        /// Folder containing generic.txt and NAME/VERSION/package.wasm.
+        #[arg(long)]
+        packages_dir: Option<PathBuf>,
         /// Replace an existing registration with this name.
         #[arg(long)]
         replace: bool,
@@ -244,9 +247,15 @@ async fn run_cli() -> Result<()> {
                 requirements,
                 name,
                 registry,
+                packages_dir,
                 replace,
             } => install_bytes(
-                sandboxed_agent_tools::python_venv::build(&requirements, &name, &registry)?,
+                sandboxed_agent_tools::python_venv::build_with_packages(
+                    &requirements,
+                    &name,
+                    &registry,
+                    packages_dir.as_deref(),
+                )?,
                 replace,
             )?,
         },
