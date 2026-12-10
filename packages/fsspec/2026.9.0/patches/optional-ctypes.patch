@@ -1,0 +1,19 @@
+--- a/fsspec/utils.py
++++ b/fsspec/utils.py
+@@ -1,7 +1,6 @@
+ from __future__ import annotations
+ 
+ import contextlib
+-import ctypes
+ import logging
+ import math
+ import os
+@@ -822,6 +821,8 @@
+ 
+ 
+ try:
++    import ctypes
++
+     PyBytes_FromStringAndSize = ctypes.pythonapi.PyBytes_FromStringAndSize
+     PyBytes_FromStringAndSize.argtypes = (ctypes.c_void_p, ctypes.c_ssize_t)
+     PyBytes_FromStringAndSize.restype = ctypes.py_object
