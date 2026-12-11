@@ -1,0 +1,14 @@
+name = "tiktoken"
+version = "0.14.0"
+format = "package-sdist"
+source = "https://files.pythonhosted.org/packages/66/62/167a842aa0429d45f5e797354fd4343a96f6043d67d0513c675c7b8d36e6/tiktoken-0.14.0.tar.gz"
+sha256 = "231dec90efcdccf1b565a1416107736f1e09b1a08fe736ef9d6363e626d03874"
+extension-module = "_tiktoken"
+cargo-manifest = "Cargo.toml"
+cargo-wasm = "tiktoken.wasm"
+rust-version = "1.98.1"
+pyo3-wasip2-feature = true
+startup-imports = ["tiktoken", "tiktoken_ext.openai_public", "pickle"]
+package-path = "tiktoken"
+extra-paths = ["tiktoken_ext"]
+cargo-features = ["python"]

@@ -1,0 +1,12 @@
+name = "fastuuid"
+version = "0.14.0"
+format = "package-sdist"
+source = "https://files.pythonhosted.org/packages/c3/7d/d9daedf0f2ebcacd20d599928f8913e9d2aea1d56d2d355a93bfa2b611d7/fastuuid-0.14.0.tar.gz"
+sha256 = "178947fc2f995b38497a74172adee64fdeb8b7ec18f2a5934d037641ba265d26"
+extension-module = "fastuuid"
+cargo-manifest = "Cargo.toml"
+cargo-wasm = "fastuuid.wasm"
+rust-version = "1.98.1"
+pyo3-wasip2-feature = true
+startup-imports = ["uuid", "fastuuid"]
+extra-paths = ["fastuuid.pyi"]

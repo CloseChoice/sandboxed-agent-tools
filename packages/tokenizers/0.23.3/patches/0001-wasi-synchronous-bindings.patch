@@ -1,0 +1,88 @@
+Build the synchronous tokenizers API when threads and Tokio are unavailable.
+
+--- a/bindings/python/Cargo.toml
++++ b/bindings/python/Cargo.toml
+@@ -16,14 +16,16 @@
+ libc = "0.2"
+ env_logger = "0.11"
+ pyo3 = { version = "=0.29", default-features = false, features = ["py-clone", "experimental-inspect"] }
+-pyo3-async-runtimes = { version = "0.29", features = ["tokio-runtime"] }
+-tokio = { version = "1.47.1", features = ["rt", "rt-multi-thread", "macros", "signal"] }
+ once_cell = "1.19.0"
+ numpy = "0.29"
+ ndarray = "0.16"
+ itertools = "0.14"
+ ahash = { version = "0.8.11", features = ["serde"] }
+ pyo3-ffi = { version = "=0.29" }
++
++[target.'cfg(not(target_os = "wasi"))'.dependencies]
++pyo3-async-runtimes = { version = "0.29", features = ["tokio-runtime"] }
++tokio = { version = "1.47.1", features = ["rt", "rt-multi-thread", "macros", "signal"] }
+ 
+ [dependencies.tokenizers]
+ path = "../../tokenizers"
+--- a/bindings/python/src/lib.rs
++++ b/bindings/python/src/lib.rs
+@@ -5,12 +5,16 @@
+ 
+ extern crate tokenizers as tk;
+ 
++#[cfg(not(target_os = "wasi"))]
+ use once_cell::sync::Lazy;
++#[cfg(not(target_os = "wasi"))]
+ use std::sync::Arc;
++#[cfg(not(target_os = "wasi"))]
+ use tokio::runtime::Runtime;
+ 
+ // We create a global runtime that will be initialized once when first needed
+ // This ensures we always have a runtime available for tokio::task::spawn_blocking
++#[cfg(not(target_os = "wasi"))]
+ static TOKIO_RUNTIME: Lazy<Arc<Runtime>> = Lazy::new(|| {
+     let rt = tokio::runtime::Builder::new_multi_thread()
+         .enable_all()
+--- a/bindings/python/src/tokenizer.rs
++++ b/bindings/python/src/tokenizer.rs
+@@ -1242,6 +1242,7 @@
+     /// Returns:
+     ///     :class:`~tokenizers.Encoding`: The encoded result
+     ///
++    #[cfg(not(target_os = "wasi"))]
+     #[pyo3(signature = (sequence, pair = None, is_pretokenized = false, add_special_tokens = true))]
+     #[pyo3(
+         text_signature = "(self, sequence, pair=None, is_pretokenized=False, add_special_tokens=True)"
+@@ -1368,6 +1369,7 @@
+     /// Returns:
+     ///     A :obj:`List` of :class:`~tokenizers.Encoding`: The encoded batch
+     ///
++    #[cfg(not(target_os = "wasi"))]
+     #[pyo3(name = "async_encode_batch", signature = (input, is_pretokenized = false, add_special_tokens = true))]
+     #[pyo3(text_signature = "(self, input, is_pretokenized=False, add_special_tokens=True)")]
+     fn async_encode_batch<'py>(
+@@ -1490,6 +1492,7 @@
+     /// Returns:
+     ///     A :obj:`List` of :class:`~tokenizers.Encoding`: The encoded batch
+     ///
++    #[cfg(not(target_os = "wasi"))]
+     #[pyo3(name = "async_encode_batch_fast", signature = (input, is_pretokenized = false, add_special_tokens = true))]
+     #[pyo3(text_signature = "(self, input, is_pretokenized=False, add_special_tokens=True)")]
+     fn async_encode_batch_fast<'py>(
+@@ -1590,6 +1593,7 @@
+     ///
+     /// Returns:
+     ///     :obj:`List[str]`: A list of decoded strings
++    #[cfg(not(target_os = "wasi"))]
+     #[pyo3(name = "async_decode_batch", signature = (sequences, skip_special_tokens = true))]
+     #[pyo3(text_signature = "(self, sequences, skip_special_tokens=True)")]
+     fn async_decode_batch<'py>(
+--- a/tokenizers/src/utils/parallelism.rs
++++ b/tokenizers/src/utils/parallelism.rs
+@@ -49,6 +49,9 @@
+ }
+ 
+ pub fn get_parallelism() -> bool {
++    if cfg!(target_os = "wasi") {
++        return false;
++    }
+     if let Some(parallel) = get_override_parallelism() {
+         parallel
+     } else {

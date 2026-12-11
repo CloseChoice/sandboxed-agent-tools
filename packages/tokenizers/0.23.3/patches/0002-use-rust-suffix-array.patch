@@ -1,0 +1,25 @@
+Use upstream's Rust suffix array implementation for the WASI build.
+
+--- a/tokenizers/Cargo.toml
++++ b/tokenizers/Cargo.toml
+@@ -103,7 +103,7 @@
+ compact_str = { version = "0.9", features = ["serde"] }
+ 
+ [features]
+-default = ["progressbar", "onig", "esaxx_fast"]
++default = ["progressbar", "onig"]
+ esaxx_fast = ["esaxx-rs/cpp"]
+ progressbar = ["indicatif"]
+ http = ["hf-hub"]
+--- a/bindings/python/Cargo.lock
++++ b/bindings/python/Cargo.lock
+@@ -350,9 +350,6 @@
+ version = "0.1.10"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d817e038c30374a4bcb22f94d0a8a0e216958d4c3dcde369b1439fec4bdda6e6"
+-dependencies = [
+- "cc",
+-]
+ 
+ [[package]]
+ name = "fastrand"

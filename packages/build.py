@@ -38,6 +38,9 @@ def build(recipe_path, source=None):
             from meson_recipe import build_wheel
             wheel = build_wheel(recipe_path.resolve(), recipe, source, work)
             content = wheel.read_bytes()
+        elif kind == "package-sdist":
+            from sdist_recipe import build_wheel
+            content = build_wheel(recipe_path.resolve(), recipe, source, work).read_bytes()
         elif kind == "wheel":
             content = patch_wheel(recipe_path, recipe, source, work) if "patch" in recipe else source.read_bytes()
         elif kind == "install-tree":

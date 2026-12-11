@@ -3,6 +3,7 @@ from email.parser import BytesParser
 import hashlib
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -121,14 +122,19 @@ def numpy_headers(catalog, version, work):
     return headers
 
 
-def installed_wheel(source, tree, work, extra_paths=()):
+def installed_wheel(source, tree, work, extra_paths=(), *, pure=False, root=None):
     metadata = (source / "PKG-INFO").read_bytes()
     info = BytesParser().parsebytes(metadata)
-    stem = f"{info['Name']}-{info['Version']}"
+    name = re.sub(r"[-_.]+", "_", info["Name"].lower())
+    stem = f"{name}-{info['Version']}"
     dist = f"{stem}.dist-info"
-    outfile = work / f"{stem}-{TAG}.whl"
+    tag = "py3-none-any" if pure else TAG
+    root = root if root is not None else tree.parent
+    outfile = work / f"{stem}-{tag}.whl"
     extensions = list(tree.rglob("*.so"))
-    if not extensions:
+    if pure and extensions:
+        raise ValueError("pure Python build contains native extensions")
+    if not pure and not extensions:
         raise ValueError("native build produced no extension modules")
     for so in extensions:
         with so.open("rb") as data:
@@ -137,9 +143,10 @@ def installed_wheel(source, tree, work, extra_paths=()):
     with WheelFile(outfile, "w") as wheel:
         for file in sorted([*tree.rglob("*"), *extra_paths]):
             if file.is_file() and "__pycache__" not in file.parts:
-                wheel.write(file, file.relative_to(tree.parent).as_posix())
+                wheel.write(file, file.relative_to(root).as_posix())
         wheel.writestr(dist + "/METADATA", metadata)
-        wheel.writestr(dist + "/WHEEL", f"Wheel-Version: 1.0\nGenerator: sat\nRoot-Is-Purelib: false\nTag: {TAG}\n")
+        wheel.writestr(dist + "/WHEEL", f"Wheel-Version: 1.0\nGenerator: sat\n"
+                       f"Root-Is-Purelib: {str(pure).lower()}\nTag: {tag}\n")
         for path in info.get_all("License-File", []):
             wheel.write(source / path, f"{dist}/licenses/{path}")
     return outfile

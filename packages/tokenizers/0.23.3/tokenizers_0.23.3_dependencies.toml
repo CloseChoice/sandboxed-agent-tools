@@ -1,0 +1,14 @@
+requires = [
+  "huggingface-hub>=0.16.4,<3.0; sys_platform != \"wasi\"",
+  "tokenizers[testing] ; extra == 'dev'",
+  "sphinx ; extra == 'docs'",
+  "sphinx-rtd-theme ; extra == 'docs'",
+  "setuptools-rust ; extra == 'docs'",
+  "pytest ; extra == 'testing'",
+  "pytest-asyncio ; extra == 'testing'",
+  "requests ; extra == 'testing'",
+  "numpy ; extra == 'testing'",
+  "datasets ; extra == 'testing'",
+  "ruff ; extra == 'testing'",
+  "ty ; extra == 'testing'",
+]
