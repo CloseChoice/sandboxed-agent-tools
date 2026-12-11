@@ -1,0 +1,18 @@
+# Per-file force-includes for scipy's compile (spec 037, Decision 6), read by scripts/wasi-cc when
+# step 57 points WASI_CC_FILE_INCLUDES at the copy it renders into build/scipy-build (@ROOT@ is the
+# repository). One entry per line: a suffix of the compiled source's path, the header that compile
+# gets as `-include`, and, when it is not one, how many compiles it matches (xsf_wrappers.cpp is
+# compiled into two modules). Step 57 checks the log: each entry matched exactly that many
+# compiles (`/_zeros.c` is the Cython C of scipy.optimize.cython_optimize._zeros; scipy.optimize._zeros is
+# `_zerosmodule.c`).
+_flapackmodule.c scipy_flapack_rename.h
+_fblasmodule.c scipy_f2py_weak_api.h
+_special_ufuncs.cpp scipy_special_special_ufuncs.h
+_gufuncs.cpp scipy_special_gufuncs.h
+/_ufuncs_cxx.cpp scipy_special_ufuncs_cxx.h
+xsf_wrappers.cpp scipy_special_xsf.h 2
+/_ellip_harm_2.c scipy_special_ellip_harm_2.h
+/cython_special.c scipy_special_cython_special.h
+_batched_linalg_module.cc scipy_batched_linalg_rename.h
+/trlib_tri_factor.c scipy_trlib_dlagtm.h
+/_superlu_utils.c scipy_superlu_gil.h

@@ -1,0 +1,4 @@
+name = "scipy"
+version = "1.18.1"
+source = "https://files.pythonhosted.org/packages/7e/74/66de6258867beb2ef08f35f9f2ac017a52cacd5081714d239ff1a442d458/scipy-1.18.1.tar.gz"
+sha256 = "52c4b7422442aba924d03ad4019852b08a92e64ea187b933135687bfe2747307"

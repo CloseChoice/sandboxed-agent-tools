@@ -1,0 +1,67 @@
+--- a/scipy/_lib/_ccallback.py
++++ b/scipy/_lib/_ccallback.py
+@@ -1,8 +1,12 @@
+ from . import _ccallback_c
+ 
+-import ctypes
+-
+-PyCFuncPtr = ctypes.CFUNCTYPE(ctypes.c_void_p).__bases__[0]
++try:
++    import ctypes
++except ImportError:
++    ctypes = None
++
++PyCFuncPtr = (() if ctypes is None else
++              ctypes.CFUNCTYPE(ctypes.c_void_p).__bases__[0])
+ 
+ ffi = None
+ 
+@@ -168,7 +172,7 @@
+             raise ValueError("Given input is not a callable or a "
+                              "low-level callable (pycapsule/ctypes/cffi)")
+ 
+-        if isinstance(user_data, ctypes.c_void_p):
++        if ctypes is not None and isinstance(user_data, ctypes.c_void_p):
+             context = _get_ctypes_data(user_data)
+         elif isinstance(user_data, CData):
+             context = _get_cffi_data(user_data)
+--- a/scipy/_lib/_ccallback_c.pyx
++++ b/scipy/_lib/_ccallback_c.pyx
+@@ -202,18 +202,22 @@
+ 
+ 
+ # Ctypes declarations of the callables above
+-import ctypes
+-
+-plus1_t = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_double, ctypes.POINTER(ctypes.c_int), ctypes.c_void_p)
+-plus1_ctypes = ctypes.cast(<size_t>&plus1_cython, plus1_t)
+-
+-plus1b_t = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_double, ctypes.c_double,
+-                            ctypes.POINTER(ctypes.c_int), ctypes.c_void_p)
+-plus1b_ctypes = ctypes.cast(<size_t>&plus1b_cython, plus1b_t)
+-
+-plus1bc_t = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double,
+-                            ctypes.POINTER(ctypes.c_int), ctypes.c_void_p)
+-plus1bc_ctypes = ctypes.cast(<size_t>&plus1bc_cython, plus1bc_t)
+-
+-sine_t = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_double, ctypes.c_void_p)
+-sine_ctypes = ctypes.cast(<size_t>&sine, sine_t)
++try:
++    import ctypes
++except ImportError:
++    # WASI can still use native capsules without these ctypes-only test helpers.
++    pass
++else:
++    plus1_t = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_double, ctypes.POINTER(ctypes.c_int), ctypes.c_void_p)
++    plus1_ctypes = ctypes.cast(<size_t>&plus1_cython, plus1_t)
++
++    plus1b_t = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_double, ctypes.c_double,
++                                ctypes.POINTER(ctypes.c_int), ctypes.c_void_p)
++    plus1b_ctypes = ctypes.cast(<size_t>&plus1b_cython, plus1b_t)
++
++    plus1bc_t = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double,
++                                ctypes.POINTER(ctypes.c_int), ctypes.c_void_p)
++    plus1bc_ctypes = ctypes.cast(<size_t>&plus1bc_cython, plus1bc_t)
++
++    sine_t = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_double, ctypes.c_void_p)
++    sine_ctypes = ctypes.cast(<size_t>&sine, sine_t)
