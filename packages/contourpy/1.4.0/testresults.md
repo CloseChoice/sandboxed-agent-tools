@@ -2,17 +2,17 @@
 
 SAT built and installed the standalone ContourPy artifact with NumPy 2.5.5
 and pytest 8.4.2 under CPython 3.14 and WASI SDK 34.0. Tests ran against tag
-`v1.4.0`, commit `ae4126a0ff3e853f538a95a2911171952e8aacff`. A serial
-contour smoke test returned two segments.
+`v1.4.0`, commit `ae4126a0ff3e853f538a95a2911171952e8aacff`.
 
-The full suite hit a C++ exception in `Mpl2005ContourGenerator` and trapped
-before pytest could report totals. Independent runs yielded **49 passed**
-across `test_build_config.py` and `test_chunk.py`. Seven further test files
-failed collection when their imports reached the missing `concurrent`
-standard-library package. Earlier attempts also encountered a missing
-`sysconfig`; the updated guest snapshot got past that import.
+The rebuilt extension translated an invalid 1×1 grid into Python
+`ValueError`, and the same invocation then generated two serial contour
+segments. The original build trapped on this input.
 
-[Full attempt](../../../sat/target/recipe-runs/contourpy-1.4.0/run.HgIZsCQr/pytest-output.txt) ·
-[Build config](../../../sat/target/recipe-runs/contourpy-1.4.0/run.sgKLEpWf/pytest-output.txt) ·
-[Chunk tests](../../../sat/target/recipe-runs/contourpy-1.4.0/run.Hgzl8t5U/pytest-output.txt) ·
-[Collection example](../../../sat/target/recipe-runs/contourpy-1.4.0/run.EU9sDm4b/pytest-output.txt)
+The full upstream rerun finished with **95 passed, 85 failed, 81 skipped
+and 12 collection errors**. The test environment lacked Matplotlib and
+Pillow for renderer tests and `concurrent` for several test imports.
+Codebase checks also hit WASI's subprocess limitation.
+
+[Repaired exception and serial check](../../../sat/target/recipe-runs/cxx-exception-check/probe-eh.log) ·
+[Upstream rerun](../../../sat/target/recipe-runs/cxx-exception-check/contourpy/upstream.log) ·
+[Original trap](../../../sat/target/recipe-runs/contourpy-1.4.0/exception-check/reproducer-corrected.log)

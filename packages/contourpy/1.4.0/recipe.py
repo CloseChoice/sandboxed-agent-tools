@@ -34,7 +34,7 @@ def build(work):
     env = dict(os.environ, WASI_SDK_PATH=str(sdk),
                PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
                PKG_CONFIG_PATH=str(Path(pybind11.__file__).parent / "share/pkgconfig"))
-    cross = cross_file(work, sdk, env)
+    cross = cross_file(work, sdk, env, cxx_exception_module="_contourpy")
     include = work / "prefix/include/python3.14"
     settings = cross.read_text().replace("[binaries]\n", "[binaries]\npkg-config = 'pkg-config'\n")
     settings = settings.replace("'clang++']", f"'clang++', '-I{include}']")

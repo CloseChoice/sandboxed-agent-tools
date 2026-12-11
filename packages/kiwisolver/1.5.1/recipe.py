@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 PACKAGES = HERE.parents[1]
 sys.path.insert(0, str(PACKAGES))
 from build import write_package
-from meson_recipe import cross_file, installed_wheel
+from meson_recipe import cross_file, cxx_exception_flags, installed_wheel
 
 
 def fetch(url, digest, path):
@@ -41,16 +41,17 @@ def build(work):
     source = work / f"kiwisolver-{spec['version']}"
     for patch in sorted((HERE / "patches").glob("*.patch")):
         subprocess.run(["git", "apply", patch], cwd=source, check=True)
-    cross_file(work, sdk, env)
+    cross_file(work, sdk, env, cxx_exception_module="_cext")
     include = work / "prefix/include/python3.14"
     tool = [PACKAGES / "cross/wasi-cc.sh", "clang++"]
     target = work / "site/kiwisolver"
     shutil.copytree(source / "py/kiwisolver", target)
     extension = target / "_cext.cpython-314-wasm32-wasi.so"
+    cpp_flags, link_flags = cxx_exception_flags(sdk, "_cext")
     subprocess.run([
-        *tool, "-std=c++11", "-DNDEBUG", "-O2", "-fPIC", "-shared",
+        *tool, "-std=c++11", "-DNDEBUG", "-O2", "-fPIC", "-fvisibility=hidden", "-shared", *cpp_flags,
         "-I", include, "-I", source, "-I", work / "cppy/cppy/include",
-        *sorted((source / "py/src").glob("*.cpp")), work / "cxx-throw.o",
+        *sorted((source / "py/src").glob("*.cpp")), *link_flags,
         "-o", extension,
     ], env=env, check=True)
     wheel = installed_wheel(source, target, work)

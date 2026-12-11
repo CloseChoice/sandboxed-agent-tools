@@ -1,4 +1,7 @@
-# WASI limitations
-The built extension solves constraints. Paths that throw a native C++
-exception can trap the SAT guest. Use `PYTEST_MODULE=test_constraint.py`
-with `run_tests.sh` to isolate a test module.
+# WASI build
+
+The extension uses the exception-enabled componentizer and the WASI SDK 34
+LLVM bitcode runtimes. Adding the same edit variable twice raises
+`kiwisolver.DuplicateEditVariable`, and the solver remains usable afterward.
+
+[Upstream results and logs](testresults.md)

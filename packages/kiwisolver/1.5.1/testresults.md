@@ -1,12 +1,14 @@
 # kiwisolver 1.5.1 upstream results
-The tagged checkout is `1.5.1` at commit
-`166899b656d8caa3b2444f5ab2464e55a50b9554`. The built WASI extension
-installed as a separate artifact and solved a linear constraint in SAT.
-The whole upstream Python test run trapped when the solver threw a C++
-exception. Retrying each module independently recorded **17 passes** in
-the constraint, strength, and variable modules. The expression and term
-modules each had a collection error because `ast.unparse` could not load
-its implementation. The solver module trapped again.
 
-[Installation log](../../../sat/target/recipe-runs/kiwisolver-1.5.1/install.log) ·
-[Full suite attempt](../../../sat/target/recipe-runs/kiwisolver-1.5.1/pytest.log)
+The tagged checkout is `1.5.1` at commit
+`166899b656d8caa3b2444f5ab2464e55a50b9554`. SAT installed the separate
+WASI extension with pytest 8.4.2 under CPython 3.14 and WASI SDK 34.0.
+
+The full upstream rerun finished with **50 passed**. Adding the same edit
+variable twice raised Python `DuplicateEditVariable` and preserved the
+original variable on the exception. The same solver accepted a subsequent
+value update. The original build trapped on the duplicate edit variable.
+
+[Repaired exception check](../../../sat/target/recipe-runs/cxx-exception-check/kiwisolver/probe-only-catches.log) ·
+[Upstream rerun](../../../sat/target/recipe-runs/cxx-exception-check/kiwisolver/upstream.log) ·
+[Original trap](../../../sat/target/recipe-runs/kiwisolver-1.5.1/exception-check/reproducer.log)

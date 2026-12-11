@@ -18,7 +18,30 @@ CPYTHON_SHA256 = "8d42591ce8bed8a873ff7165fea6dfa46309ca32bd5cd8d5fc1b639d59c49a
 TAG = "cp314-cp314-wasm32_wasi"
 
 
-def cross_file(work, sdk, env, archive=None):
+def cxx_exception_flags(sdk, module):
+    # SDK 34's native EH archives are not PIC. LLD can generate PIC from
+    # the SDK's matching LLVM bitcode archives when linking a shared module.
+    runtimes = sdk / "share/wasi-sysroot/lib/wasm32-wasip2/eh/llvm-lto"
+    runtime, = runtimes.iterdir()
+    builtins = subprocess.check_output(
+        [sdk / "bin/clang", "--target=wasm32-wasip2", "--print-libgcc-file-name"],
+        text=True,
+    ).strip()
+    compile_flags = ["-fwasm-exceptions", "-flto", "-mllvm", "-wasm-use-legacy-eh=false"]
+    link_flags = [
+        "-nostdlib", "-fuse-ld=lld",
+        f"-Wl,--no-entry,--no-export-dynamic,--export=PyInit_{module}",
+        # LLD's LTO backend needs explicit EH settings to retain Clang's handlers.
+        "-Wl,-mllvm,-wasm-enable-eh,-mllvm,-exception-model=wasm",
+        "-Wl,-mllvm,-wasm-use-legacy-eh=false",
+        *(str(runtime / library) for library in ("libc++.a", "libc++abi.a", "libunwind.a")),
+        # LTO can introduce this compiler helper after archive resolution.
+        "-Wl,--undefined=__multi3", builtins,
+    ]
+    return compile_flags, link_flags
+
+
+def cross_file(work, sdk, env, archive=None, *, cxx_exception_module=None):
     if archive is None:
         archive = work / "cpython.tar.gz"
         urllib.request.urlretrieve(f"https://codeload.github.com/dicej/cpython/tar.gz/{CPYTHON}", archive)
@@ -47,9 +70,13 @@ def cross_file(work, sdk, env, archive=None):
                       f"exec {shlex.quote(sys.executable)} \"$@\"\n")
     python.chmod(0o755)
     cc = ROOT / "cross/wasi-cc.sh"
-    runtime = work / "cxx-throw.o"
-    subprocess.run([cc, "clang", "-fPIC", "-O2", "-c", ROOT / "cross/cxx-throw.c", "-o", runtime],
-                   check=True, env=env)
+    if cxx_exception_module is None:
+        runtime = work / "cxx-throw.o"
+        subprocess.run([cc, "clang", "-fPIC", "-O2", "-c", ROOT / "cross/cxx-throw.c", "-o", runtime],
+                       check=True, env=env)
+        cpp_flags, cpp_link_flags = [], [str(runtime)]
+    else:
+        cpp_flags, cpp_link_flags = cxx_exception_flags(sdk, cxx_exception_module)
     cross = work / "wasi.cross"
     cross.write_text(f"""[binaries]
 c = ['{cc}', 'clang']
@@ -63,8 +90,8 @@ python = '{python}'
 cython = '{Path(sys.executable).parent}/cython'
 [built-in options]
 c_args = ['-fPIC']
-cpp_args = ['-fPIC']
-cpp_link_args = ['{runtime}']
+cpp_args = {['-fPIC', *cpp_flags]!r}
+cpp_link_args = {cpp_link_flags!r}
 [host_machine]
 system = 'wasi'
 cpu_family = 'wasm32'
