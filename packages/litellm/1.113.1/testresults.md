@@ -28,7 +28,7 @@ Separate checks exercised aiohttp, the three JSON Schema packages,
 Pydantic, and Pydantic Settings. These are import and smoke checks for the
 universal wheels.
 
-The complete dependency environment failed during componentization.
+The original dependency environment failed during componentization.
 Botocore expects the `ssl` module in urllib3. Separate installs of
 HTTPX2 and Hugging Face Hub failed on missing `_ssl`. The LiteLLM
 package itself was outside this build.
@@ -40,3 +40,8 @@ package itself was outside this build.
 [Pydantic and tiktoken](../../../sat/target/recipe-runs/litellm-1.113.1/native-smoke.log) ·
 [HTTPX2 install](../../../sat/target/recipe-runs/litellm-1.113.1/httpx2-network-install.log) ·
 [Hub install](../../../sat/target/recipe-runs/litellm-1.113.1/huggingface-hub-network-install.log)
+
+A later build with the optional native SSL package installed all 58
+dependencies and imported Botocore's HTTPS transport, HTTPX2, Hugging Face
+Hub, and OpenAI in the guest.
+[TLS recipe verification](../../sat-cpython-ssl/3.14.0/testresults.md)

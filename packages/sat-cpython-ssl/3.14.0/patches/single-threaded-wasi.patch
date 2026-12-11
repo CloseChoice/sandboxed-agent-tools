@@ -1,0 +1,13 @@
+Build against single-threaded OpenSSL on a single-threaded WASI target.
+
+--- a/Modules/_ssl.c
++++ b/Modules/_ssl.c
+@@ -70,7 +70,7 @@
+ #include "openssl/bio.h"
+ #include "openssl/dh.h"
+ 
+-#ifndef OPENSSL_THREADS
++#if !defined(OPENSSL_THREADS) && !(defined(__wasi__) && !defined(__wasm_atomics__))
+ #  error "OPENSSL_THREADS is not defined, Python requires thread-safe OpenSSL"
+ #endif
+ 
