@@ -5,16 +5,23 @@
 The recipe shallow-cloned tag `v1.113.1` at commit
 `b257ce835f4d3fc73fdc7e6a0f6691262a57ca72` and used the upstream
 `Cargo.lock`. The bridge failed to compile for `wasm32-wasip2`.
-Tokio 1.53.0 rejects the required feature set on WASM. A diagnostic check
-that enabled Tokio's unstable WASM features reached a second failure in
-`rustls-native-certs` 0.8.4, which cannot resolve its WASI platform loader.
+Tokio 1.53.0 rejects the required feature set on WASM. The recipe overrides
+`rustls-native-certs` 0.8.4 with the vendored WASI fix while retaining the
+upstream lockfile. A check with Tokio's unstable WASM features compiled the
+certificate loader and then failed in `google-cloud-auth` on
+`tokio::process`.
+
+A WASI Preview 2 test under Wasmtime passed five checks covering no
+configured CA roots, an explicitly granted PEM file, a colon-separated
+directory list, and denied access to a CA file and directory.
 
 The loopback HTTPS fixture accepted an authenticated chat completion request
 from the host. The SDK test inside SAT remains blocked by the Rust build,
 and the recipe has yet to produce a LiteLLM `package.wasm`.
 
-[WASI recipe build](../../../sat/target/recipe-runs/litellm-1.113.1/native-bridge/sdk-build-final.log) ·
-[Unstable Tokio diagnostic](../../../sat/target/recipe-runs/litellm-1.113.1/native-bridge/bridge-unstable-check.log) ·
+[WASI recipe build](../../../sat/target/recipe-runs/litellm-1.113.1/native-bridge/sdk-build-with-certs.log) ·
+[CA loader checks](../../../sat/target/recipe-runs/litellm-1.113.1/native-bridge/cert-probe.log) ·
+[Unstable Tokio diagnostic](../../../sat/target/recipe-runs/litellm-1.113.1/native-bridge/bridge-with-certs-check.log) ·
 [Host fixture](../../../sat/target/recipe-runs/litellm-1.113.1/native-bridge/fixture.log)
 
 ## Dependency build

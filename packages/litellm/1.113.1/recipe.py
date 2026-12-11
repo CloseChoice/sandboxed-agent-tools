@@ -2,6 +2,7 @@
 
 from email.message import EmailMessage
 from email.policy import default
+import json
 from pathlib import Path
 import os
 import shutil
@@ -27,6 +28,12 @@ def build(source, work, sdk):
             raise RuntimeError("could not archive the pinned LiteLLM checkout")
     for patch in sorted(HERE.glob("patches/*.patch")):
         subprocess.run(["git", "apply", patch], cwd=tree, check=True)
+
+    # Override the source of the locked crate without changing its dependencies.
+    cargo = tree / ".cargo"
+    cargo.mkdir()
+    certs = HERE / "vendor/rustls-native-certs"
+    (cargo / "config.toml").write_text(f"paths = [{json.dumps(str(certs))}]\n")
 
     settings = tomllib.loads((tree / "pyproject.toml").read_text())
     project = settings["project"]
