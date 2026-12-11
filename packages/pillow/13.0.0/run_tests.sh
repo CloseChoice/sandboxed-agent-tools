@@ -16,5 +16,6 @@ exec timeout --signal=INT --kill-after=8s "${PYTEST_TIMEOUT:-120}s" \
     "$sat" pillow-tests -m pytest --capture=sys --assert=plain \
     -p no:junitxml -p no:debugging -p no:faulthandler -p no:cacheprovider \
     --basetemp=/tmp/pytest --log-file=/tmp/pytest.log -o addopts= \
+    -o pythonpath=Tests/oss-fuzz \
     --continue-on-collection-errors --import-mode=importlib "$target" "$@" -- \
     --read "$src" --write "$run::/tmp" > "$run/pytest-output.txt" 2>&1
