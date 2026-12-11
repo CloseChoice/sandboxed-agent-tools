@@ -18,7 +18,7 @@ CPYTHON_SHA256 = "8d42591ce8bed8a873ff7165fea6dfa46309ca32bd5cd8d5fc1b639d59c49a
 TAG = "cp314-cp314-wasm32_wasi"
 
 
-def cxx_exception_flags(sdk, module):
+def cxx_exception_flags(sdk, module=None):
     # SDK 34's native EH archives are not PIC. LLD can generate PIC from
     # the SDK's matching LLVM bitcode archives when linking a shared module.
     runtimes = sdk / "share/wasi-sysroot/lib/wasm32-wasip2/eh/llvm-lto"
@@ -30,7 +30,7 @@ def cxx_exception_flags(sdk, module):
     compile_flags = ["-fwasm-exceptions", "-flto", "-mllvm", "-wasm-use-legacy-eh=false"]
     link_flags = [
         "-nostdlib", "-fuse-ld=lld",
-        f"-Wl,--no-entry,--no-export-dynamic,--export=PyInit_{module}",
+        "-Wl,--no-entry,--no-export-dynamic",
         # LLD's LTO backend needs explicit EH settings to retain Clang's handlers.
         "-Wl,-mllvm,-wasm-enable-eh,-mllvm,-exception-model=wasm",
         "-Wl,-mllvm,-wasm-use-legacy-eh=false",
@@ -38,10 +38,12 @@ def cxx_exception_flags(sdk, module):
         # LTO can introduce this compiler helper after archive resolution.
         "-Wl,--undefined=__multi3", builtins,
     ]
+    if module is not None:
+        link_flags.append(f"-Wl,--export=PyInit_{module}")
     return compile_flags, link_flags
 
 
-def cross_file(work, sdk, env, archive=None, *, cxx_exception_module=None):
+def cross_file(work, sdk, env, archive=None, *, cxx_options=None):
     if archive is None:
         archive = work / "cpython.tar.gz"
         urllib.request.urlretrieve(f"https://codeload.github.com/dicej/cpython/tar.gz/{CPYTHON}", archive)
@@ -70,13 +72,13 @@ def cross_file(work, sdk, env, archive=None, *, cxx_exception_module=None):
                       f"exec {shlex.quote(sys.executable)} \"$@\"\n")
     python.chmod(0o755)
     cc = ROOT / "cross/wasi-cc.sh"
-    if cxx_exception_module is None:
+    if cxx_options is None:
         runtime = work / "cxx-throw.o"
         subprocess.run([cc, "clang", "-fPIC", "-O2", "-c", ROOT / "cross/cxx-throw.c", "-o", runtime],
                        check=True, env=env)
         cpp_flags, cpp_link_flags = [], [str(runtime)]
     else:
-        cpp_flags, cpp_link_flags = cxx_exception_flags(sdk, cxx_exception_module)
+        cpp_flags, cpp_link_flags = cxx_options
     cross = work / "wasi.cross"
     cross.write_text(f"""[binaries]
 c = ['{cc}', 'clang']

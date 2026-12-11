@@ -14,7 +14,7 @@ import pybind11
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 from build import write_package
-from meson_recipe import cross_file, installed_wheel
+from meson_recipe import cross_file, cxx_exception_flags, installed_wheel
 
 
 def build(work):
@@ -34,7 +34,7 @@ def build(work):
     env = dict(os.environ, WASI_SDK_PATH=str(sdk),
                PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
                PKG_CONFIG_PATH=str(Path(pybind11.__file__).parent / "share/pkgconfig"))
-    cross = cross_file(work, sdk, env, cxx_exception_module="_contourpy")
+    cross = cross_file(work, sdk, env, cxx_options=cxx_exception_flags(sdk, "_contourpy"))
     include = work / "prefix/include/python3.14"
     settings = cross.read_text().replace("[binaries]\n", "[binaries]\npkg-config = 'pkg-config'\n")
     settings = settings.replace("'clang++']", f"'clang++', '-I{include}']")

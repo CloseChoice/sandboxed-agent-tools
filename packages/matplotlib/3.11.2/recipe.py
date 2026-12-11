@@ -17,7 +17,7 @@ import pybind11
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 from build import write_package
-from meson_recipe import cross_file, installed_wheel
+from meson_recipe import cross_file, cxx_exception_flags, installed_wheel
 
 
 def acquire(url, checksum, archive, downloads, cached_name=None):
@@ -64,7 +64,16 @@ def build(work, downloads, headers, cpython_source):
                SETUPTOOLS_SCM_PRETEND_VERSION_FOR_MATPLOTLIB=spec["version"],
                PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
                PKG_CONFIG_PATH=str(Path(pybind11.__file__).parent / "share/pkgconfig"))
-    cross = cross_file(work, sdk, env, archive=cpython_source)
+    libs = sdk / "share/wasi-sysroot/lib/wasm32-wasip2"
+    cpp_flags, cpp_link_flags = cxx_exception_flags(sdk)
+    # HarfBuzz uses FreeType's setjmp header, and the bundled FreeType uses
+    # longjmp for its own error paths.
+    cpp_flags += ["-mllvm", "-wasm-enable-sjlj", "-D_WASI_EMULATED_MMAN"]
+    cpp_link_flags += [str(libs / name) for name in (
+        "libsetjmp.a", "libwasi-emulated-process-clocks.a",
+    )]
+    cross = cross_file(work, sdk, env, archive=cpython_source,
+                       cxx_options=(cpp_flags, cpp_link_flags))
     include = headers or work / "prefix/include/python3.14"
     settings = cross.read_text().replace("[binaries]\n", "[binaries]\npkg-config = 'pkg-config'\n")
     for driver in ("clang", "clang++"):
@@ -73,16 +82,6 @@ def build(work, downloads, headers, cpython_source):
                                 "c_args = ['-fPIC', '-fwasm-exceptions', '-mllvm', "
                                 "'-wasm-enable-sjlj', '-mllvm', '-wasm-use-legacy-eh=false', "
                                 "'-D_WASI_EMULATED_PROCESS_CLOCKS']")
-    # HarfBuzz includes FreeType's setjmp header. Enable the target feature and
-    # SJLJ without also generating C++ unwind calls for the Python extensions.
-    settings = settings.replace("cpp_args = ['-fPIC']",
-                                "cpp_args = ['-fPIC', '-Xclang', '-target-feature', "
-                                "'-Xclang', '+exception-handling', '-mllvm', "
-                                "'-wasm-enable-sjlj', '-mllvm', '-wasm-use-legacy-eh=false', "
-                                "'-D_WASI_EMULATED_MMAN']")
-    libs = sdk / "share/wasi-sysroot/lib/wasm32-wasip2"
-    settings = settings.replace("cpp_link_args = [", "cpp_link_args = ["
-        f"'{libs}/libsetjmp.a', '{libs}/libwasi-emulated-process-clocks.a', ")
     cross.write_text(settings)
     build_dir, stage = work / "build", work / "stage"
     meson = [sys.executable, "-m", "mesonbuild.mesonmain"]

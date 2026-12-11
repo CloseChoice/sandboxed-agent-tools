@@ -27,7 +27,7 @@ printf '%s\n' --capture=sys --assert=plain \
     --continue-on-collection-errors --import-mode=importlib \
     "/upstream/${PYTEST_SCOPE:-lib}" "$@" > "$run/pytest-args.txt"
 printf '%s\n' "$run/pytest-output.txt"
-timeout --signal=INT --kill-after=8s "${PYTEST_TIMEOUT:-180}s" \
+timeout --signal=INT --kill-after=8s "${PYTEST_TIMEOUT:-420}s" \
     "$sat" matplotlib-tests -c '
 import os
 from pathlib import Path

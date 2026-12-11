@@ -6,7 +6,9 @@ and gives it a writable cache. For a custom invocation, set
 folder and `MPLCONFIGDIR` to a granted scratch directory before importing
 `pyplot`.
 
-C++ exceptions in Agg and FreeType can trap the guest. The WASI build omits
-FreeType's deprecated attribute aliases. Use
+C++ exception handling requires WASI SDK 34 and the pinned componentizer
+patch. The recipe links the SDK's exception runtime into each extension
+and lets pybind11 translate exceptions locally. FreeType's deprecated
+attribute aliases are available. Use
 `PYTEST_SCOPE=lib/matplotlib/tests/test_ticker.py ./run_tests.sh` to rerun an
 upstream file independently.

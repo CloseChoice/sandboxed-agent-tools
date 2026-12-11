@@ -41,13 +41,13 @@ def build(work):
     source = work / f"kiwisolver-{spec['version']}"
     for patch in sorted((HERE / "patches").glob("*.patch")):
         subprocess.run(["git", "apply", patch], cwd=source, check=True)
-    cross_file(work, sdk, env, cxx_exception_module="_cext")
+    cpp_flags, link_flags = cxx_exception_flags(sdk, "_cext")
+    cross_file(work, sdk, env, cxx_options=(cpp_flags, link_flags))
     include = work / "prefix/include/python3.14"
     tool = [PACKAGES / "cross/wasi-cc.sh", "clang++"]
     target = work / "site/kiwisolver"
     shutil.copytree(source / "py/kiwisolver", target)
     extension = target / "_cext.cpython-314-wasm32-wasi.so"
-    cpp_flags, link_flags = cxx_exception_flags(sdk, "_cext")
     subprocess.run([
         *tool, "-std=c++11", "-DNDEBUG", "-O2", "-fPIC", "-fvisibility=hidden", "-shared", *cpp_flags,
         "-I", include, "-I", source, "-I", work / "cppy/cppy/include",
