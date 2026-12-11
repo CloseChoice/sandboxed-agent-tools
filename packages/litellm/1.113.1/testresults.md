@@ -1,5 +1,24 @@
 # LiteLLM 1.113.1 dependency test results
 
+## SDK source build
+
+The recipe shallow-cloned tag `v1.113.1` at commit
+`b257ce835f4d3fc73fdc7e6a0f6691262a57ca72` and used the upstream
+`Cargo.lock`. The bridge failed to compile for `wasm32-wasip2`.
+Tokio 1.53.0 rejects the required feature set on WASM. A diagnostic check
+that enabled Tokio's unstable WASM features reached a second failure in
+`rustls-native-certs` 0.8.4, which cannot resolve its WASI platform loader.
+
+The loopback HTTPS fixture accepted an authenticated chat completion request
+from the host. The SDK test inside SAT remains blocked by the Rust build,
+and the recipe has yet to produce a LiteLLM `package.wasm`.
+
+[WASI recipe build](../../../sat/target/recipe-runs/litellm-1.113.1/native-bridge/sdk-build-final.log) ·
+[Unstable Tokio diagnostic](../../../sat/target/recipe-runs/litellm-1.113.1/native-bridge/bridge-unstable-check.log) ·
+[Host fixture](../../../sat/target/recipe-runs/litellm-1.113.1/native-bridge/fixture.log)
+
+## Dependency build
+
 SAT installed all 58 pinned SDK dependencies with CPython 3.14 and
 WASI SDK 34.0. This run rebuilt the nine source artifacts, the patched
 AnyIO, fsspec, and httpcore wheels, and the native OpenSSL package.

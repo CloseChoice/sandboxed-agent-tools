@@ -7,6 +7,11 @@ catalog=${SAT_PACKAGE_CATALOG:-"$out/catalog"}
 sat=${SAT_BINARY:-"$repo/sat/target/release/sat"}
 python=${SAT_BUILD_PYTHON:-python3.14}
 export SAT_HOME=${SAT_HOME:-"$out/registry"}
+tool=litellm-dependency-tests
+if [ "${1:-}" = --sdk ]; then
+    tool=litellm-sdk-tests
+    shift
+fi
 rebuild=false
 if [ "${1:-}" = --rebuild ]; then
     rebuild=true
@@ -30,6 +35,12 @@ case ",$requirements," in
         ;;
 esac
 mkdir -p "$catalog"
+if [ "$tool" = litellm-sdk-tests ]; then
+    "$python" "$here/recipe.py"
+    mkdir -p "$catalog/litellm/1.113.1"
+    cp "$here/package.wasm" "$here/package.wasm.sha256" "$catalog/litellm/1.113.1/"
+    requirements="litellm==1.113.1,$requirements"
+fi
 cat "$here/generic.txt" "$here/test-requirements.txt" | sort -u > "$catalog/generic.txt"
 ssl_package=sat-cpython-ssl/3.14.0
 ssl_path="$repo/packages/$ssl_package"
@@ -64,4 +75,4 @@ while IFS= read -r pin; do
 done < "$here/source-builds.txt"
 pins=$(paste -sd, "$here/test-requirements.txt")
 exec "$sat" python-venv install "$requirements,$pins,sat-cpython-ssl==3.14.0" \
-    --name litellm-dependency-tests --replace --packages-dir "$catalog"
+    --name "$tool" --replace --packages-dir "$catalog"

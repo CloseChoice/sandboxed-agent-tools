@@ -1,8 +1,23 @@
-# LiteLLM 1.113.1 dependencies
+# LiteLLM 1.113.1
 
 From the repository root on Ubuntu with CPython 3.14 and `wheel`, Git,
 Make, Perl, OpenSSL, a release build of SAT, and WASI SDK 34.0. Rust recipes use Rust 1.98.1
 with `rust-src`.
+
+The SDK build uses a shallow checkout of `v1.113.1` and verifies its commit.
+It applies any recipe patches to a copy, compiles the Rust bridge for
+`wasm32-wasip2`, and packages the resulting extension as `package.wasm`.
+With the toolchain exports below, run:
+
+```sh
+export SAT_BUILD_PYTHON=python3.14
+packages/litellm/1.113.1/build_environment.sh --sdk
+python3 packages/litellm/1.113.1/test_https.py --sdk
+```
+
+The SDK build currently stops in the Rust dependency graph. See
+[limitations.md](limitations.md) and [testresults.md](testresults.md).
+The commands below build and test the dependency environment.
 
 ```sh
 export WASI_SDK_PATH=/path/to/wasi-sdk-34.0
@@ -36,4 +51,6 @@ After testing, remove the environment using the registry printed below.
 ```sh
 export SAT_HOME="$PWD/sat/target/recipe-runs/litellm-1.113.1/registry"
 sat python-venv remove --name litellm-dependency-tests
+# After a successful SDK build
+sat python-venv remove --name litellm-sdk-tests
 ```
