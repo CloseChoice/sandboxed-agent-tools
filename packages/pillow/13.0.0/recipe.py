@@ -108,7 +108,7 @@ def build(work, downloads, headers):
                        env=env, check=True)
     startup = target.parent / "sat_pillow.pth"
     startup.write_text("import PIL.Image, PIL.PngImagePlugin, PIL.JpegImagePlugin, "
-                       "PIL._imagingmath, PIL._imagingmorph, sysconfig; "
+                       "PIL._imagingmath, PIL._imagingmorph, colorsys, filecmp, pickle, sysconfig; "
                        "sysconfig.get_config_var('Py_GIL_DISABLED')\n")
     wheel = installed_wheel(source, target, work, extra_paths=[startup])
     write_package(HERE / "package.wasm", wheel.read_bytes())
