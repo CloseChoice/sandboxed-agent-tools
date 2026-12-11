@@ -9,7 +9,7 @@ export SAT_HOME=${SAT_HOME:-"$out/registry"}
 mkdir -p "$out"
 run=$(mktemp -d "$out/run.XXXXXXXX")
 src="$here/src/requests"
-cd "$src/tests"
+cd "$src"
 printf '%s\n' "$run/pytest-output.txt"
 exec timeout --signal=INT --kill-after=8s "${PYTEST_TIMEOUT:-120}s" \
     "$sat" requests-tests -m pytest --capture=sys --assert=plain \

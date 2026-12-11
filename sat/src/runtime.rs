@@ -167,6 +167,14 @@ impl LoadedTool {
             if let Some(default) = metadata.options.get(name).and_then(|o| o.default.as_ref()) {
                 parse_argument_value(ty, &format_default_value(default)?)?;
             }
+            if metadata.options.get(name).is_some_and(|o| o.take_remaining) {
+                ensure!(
+                    string_list_type(ty)
+                        && matches!(ty, Type::Option(_))
+                        && metadata.options[name].default.is_none(),
+                    "take_remaining requires an optional string-list option without a default"
+                );
+            }
             mapped.insert(name.clone());
         }
         ensure!(
@@ -295,6 +303,9 @@ impl LoadedTool {
             }
             if string_list_type(&self.params.iter().find(|(n, _)| n == name).unwrap().1) {
                 arg = arg.action(ArgAction::Append);
+                if spec.take_remaining {
+                    arg = arg.num_args(1..).allow_hyphen_values(true);
+                }
             }
             cmd = cmd.arg(arg);
         }
@@ -349,6 +360,7 @@ impl LoadedTool {
         cwd: &Path,
     ) -> Result<()> {
         if !self.metadata.cli_passthrough
+            && args.len() == 2
             && args.iter().any(|a| a == "--help" || a == "-h")
             && args.iter().any(|a| a == "--json")
         {
@@ -492,6 +504,22 @@ impl LoadedTool {
             wasi.env("PWD", &path).inherit_stdin();
             Some(path)
         } else {
+            // Module-style commands can use the current directory when it is
+            // already visible via explicit grants.
+            if self
+                .metadata
+                .options
+                .iter()
+                .any(|(name, option)| option.take_remaining && matches.contains_id(name))
+            {
+                let path = crate::access::convert_to_guest_path(cwd)?;
+                if access
+                    .resolve_guest_path_to_host_path(&path)
+                    .is_some_and(|host| access.authorize(&host, false).is_ok())
+                {
+                    wasi.env("PWD", path);
+                }
+            }
             None
         };
         let single_file_preopens = crate::grants::configure_preopens(&mut wasi, &access)?;

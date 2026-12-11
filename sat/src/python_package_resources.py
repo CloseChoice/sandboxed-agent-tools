@@ -36,10 +36,15 @@ class WheelModules(importlib.abc.MetaPathFinder, importlib.abc.Loader):
             return util.spec_from_loader(fullname, self, is_package=filename.endswith("/__init__.py"))
         return None
 
+    def get_filename(self, fullname):
+        return "/sat-packages/" + self.modules[fullname]
+
+    def get_code(self, fullname):
+        return compile(self.archive.read(self.modules[fullname]), self.get_filename(fullname), "exec")
+
     def exec_module(self, module):
-        filename = self.modules[module.__name__]
-        module.__file__ = "/sat-packages/" + filename
-        exec(compile(self.archive.read(filename), module.__file__, "exec"), module.__dict__)
+        module.__file__ = self.get_filename(module.__name__)
+        exec(self.get_code(module.__name__), module.__dict__)
 
     def get_resource_reader(self, fullname):
         return WheelResources(self.archive, fullname)

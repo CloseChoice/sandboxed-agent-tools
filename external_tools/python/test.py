@@ -33,6 +33,22 @@ def check(sat):
         invoke("python", ok=False)
         invoke("python", "script.py", "-c", "pass", ok=False)
         assert run("print(1 + 2)").strip() == "3"
+        (project / "sat_module_probe.py").write_text(
+            "import json, sys\nprint(json.dumps(sys.argv[1:]))\n"
+        )
+        output = invoke(
+            "python", "-m", "sat_module_probe", "--help", "--json", "-q",
+            "--", "--read", project,
+        )
+        assert json.loads(output) == ["--help", "--json", "-q"]
+        (project / "test_sat_unittest.py").write_text(
+            "from unittest import TestCase\n\n"
+            "class ExampleTest(TestCase):\n"
+            "    def test_value(self):\n"
+            "        self.assertEqual(1 + 2, 3)\n"
+        )
+        output = invoke("python", "-m", "unittest", "-q", "--", "--read", project)
+        assert "Ran 1 test" in output and "OK" in output, output
         assert run("import sys; print(sys.platform)").strip() == "wasi"
         assert run("import sys; print(sys.version_info[:2])").strip() == "(3, 14)"
         run("raise ValueError('expected')", ok=False)
@@ -41,8 +57,9 @@ def check(sat):
         assert "True" in run("import os; print('SAT_PYTHON_SECRET' not in os.environ)")
         assert json.loads(invoke("python", "-c", "print('hello')", "--json")) == "hello\n"
         assert "stdlib passed" in run('''
-import collections, csv, datetime, decimal, fractions, hashlib, io, json
-import math, pathlib, re, sqlite3, statistics, tarfile, tomllib, zipfile
+import collections, csv, datetime, decimal, fractions, hashlib, io, json, logging
+import math, pathlib, pickle, re, sqlite3, statistics, tarfile, tomllib, unittest, zipfile
+from unittest.mock import patch
 assert collections.Counter('aba')['a'] == 2
 assert next(csv.reader(['"a,b",c'])) == ['a,b', 'c']
 assert datetime.datetime.strptime('2026-11-14', '%Y-%m-%d').day == 14
@@ -51,6 +68,22 @@ assert fractions.Fraction(1, 2) + fractions.Fraction(1, 3) == fractions.Fraction
 assert hashlib.sha256(b'abc').hexdigest().startswith('ba7816bf')
 assert json.loads(json.dumps({'hello': 'world'}))['hello'] == 'world'
 assert math.sqrt(81) == 9 and statistics.mean([2, 4]) == 3
+payload = {'bytes': b'wasm', 'values': [1, None]}
+for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+    assert pickle.loads(pickle.dumps(payload, protocol)) == payload
+class WasmTest(unittest.TestCase):
+    @patch('math.sqrt', return_value=3)
+    def test_patch(self, mock):
+        self.assertEqual(math.sqrt(81), 3)
+        mock.assert_called_once_with(81)
+        with self.assertLogs('sat.stdlib') as logs:
+            logging.getLogger('sat.stdlib').warning('captured')
+        self.assertEqual(logs.output, ['WARNING:sat.stdlib:captured'])
+result = unittest.TextTestRunner(stream=io.StringIO()).run(
+    unittest.defaultTestLoader.loadTestsFromTestCase(WasmTest)
+)
+assert result.testsRun == 1 and result.wasSuccessful()
+assert math.sqrt(81) == 9
 assert re.findall(r'\\d+', 'x12') == ['12']
 assert tomllib.loads('n = 3')['n'] == 3
 db = sqlite3.connect(':memory:')

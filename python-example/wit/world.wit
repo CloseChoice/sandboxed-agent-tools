@@ -1,5 +1,5 @@
 package sat:python@0.1.0;
 
 world python-tool {
-    export run: func(code: option<string>, script: option<string>) -> result<string, string>;
+    export run: func(code: option<string>, script: option<string>, module: option<list<string>>) -> result<string, string>;
 }

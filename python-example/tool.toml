@@ -2,7 +2,7 @@ name = "python"
 version = "0.1.0"
 description = "Run Python code inside a WASI sandbox."
 entrypoint = "run"
-exactly_one_of = ["code", "script"]
+exactly_one_of = ["code", "script", "module"]
 
 [[arguments]]
 name = "script"
@@ -11,6 +11,11 @@ help = "Python file to execute (requires a read grant)."
 [options.code]
 short = "c"
 help = "Python code to execute."
+
+[options.module]
+short = "m"
+help = "Run a Python module and pass it the remaining arguments."
+take_remaining = true
 
 [[examples]]
 command = 'sat python -c "print(1 + 2)"'

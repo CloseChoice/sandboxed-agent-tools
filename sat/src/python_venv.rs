@@ -320,11 +320,13 @@ fn cache_key(
     wheels: &str,
     name: &str,
     local_packages: bool,
+    builder_digest: &[u8],
 ) -> String {
     let mut normalized = requirements.to_vec();
     normalized.sort();
     let mut hash = Sha256::new();
-    hash.update(b"sat-python-venv-v1;python=3.14;componentize-py=0.25.0;");
+    hash.update(b"sat-python-venv-v2;python=3.14;componentize-py=0.25.0;");
+    hash.update(builder_digest);
     hash.update(name.as_bytes());
     hash.update(registry_name.as_bytes());
     hash.update(Sha256::digest(index.as_bytes()));
@@ -336,10 +338,10 @@ fn cache_key(
     hash.update(include_bytes!("../../python-example/app.py"));
     hash.update(include_bytes!("../../python-example/wit/world.wit"));
     hash.update(include_bytes!("../../python-example/policy.toml"));
+    hash.update(include_bytes!("python_package_resources.py"));
+    hash.update(include_bytes!("local_wheels.py"));
     if local_packages {
         hash.update(b"local-python-packages-v1");
-        hash.update(include_bytes!("python_package_resources.py"));
-        hash.update(include_bytes!("local_wheels.py"));
     }
     format!("{:x}", hash.finalize())
 }
@@ -432,6 +434,10 @@ pub fn build(
     }
 
     let wheels_hash = wheel_fingerprint(&wheels)?;
+    let builder_digest = Sha256::digest(
+        fs::read(&componentizer)
+            .with_context(|| format!("read componentizer {}", componentizer.display()))?,
+    );
     let cache = crate::config::home()?.join(".cache/python-venv");
     fs::create_dir_all(&cache)?;
     let key = cache_key(
@@ -441,10 +447,11 @@ pub fn build(
         &wheels_hash,
         name,
         packages.is_some(),
+        &builder_digest,
     );
     let cached = cache.join(format!("{key}.wasm"));
     let metadata = crate::metadata::ToolMetadata::parse(&format!(
-        "name = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"{DESCRIPTION}\"\nentrypoint = \"run\"\nexactly_one_of = [\"code\", \"script\"]\n\n[[arguments]]\nname = \"script\"\nhelp = \"Python file to execute (requires a read grant).\"\n\n[options.code]\nshort = \"c\"\nhelp = \"Python code to execute.\"\n"
+        "name = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"{DESCRIPTION}\"\nentrypoint = \"run\"\nexactly_one_of = [\"code\", \"script\", \"module\"]\n\n[[arguments]]\nname = \"script\"\nhelp = \"Python file to execute (requires a read grant).\"\n\n[options.code]\nshort = \"c\"\nhelp = \"Python code to execute.\"\n\n[options.module]\nshort = \"m\"\nhelp = \"Run a Python module and pass it the remaining arguments.\"\ntake_remaining = true\n"
     ))?;
     let compilation_cache = crate::config::home()?.join(".cache");
     if let Ok(bytes) = fs::read(&cached)
@@ -505,15 +512,19 @@ pub fn build(
         .collect::<Vec<_>>()
         .join("\n");
     let app = app.replace("import wit_world", "# Process Python startup hooks from mounted package paths inside the WASI guest.\nimport site\nfor _sat_path in list(sys.path):\n    if _sat_path and __import__('os').path.isdir(_sat_path):\n        site.addsitedir(_sat_path)\n\nimport wit_world");
-    let resources = if packages.is_some() {
-        fs::write(
-            work.join("sat_package_resources.py"),
-            include_str!("python_package_resources.py"),
-        )?;
-        "import sat_package_resources\nsat_package_resources.install()\n"
-    } else {
-        ""
-    };
+    if packages.is_none() {
+        let mut bundle = Command::new(python());
+        bundle
+            .args(["-I", "-c", include_str!("local_wheels.py"), "--bundle-only"])
+            .arg(&wheels)
+            .arg(work.join("sources.zip"));
+        run(&mut bundle, "bundle Python module sources")?;
+    }
+    fs::write(
+        work.join("sat_package_resources.py"),
+        include_str!("python_package_resources.py"),
+    )?;
+    let resources = "import sat_package_resources\nsat_package_resources.install()\n";
     fs::write(
         work.join("app.py"),
         format!(

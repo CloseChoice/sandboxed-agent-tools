@@ -41,6 +41,8 @@ pub struct OptionSpec {
     pub short: Option<char>,
     pub help: String,
     pub default: Option<toml::Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub take_remaining: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

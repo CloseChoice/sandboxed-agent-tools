@@ -18,11 +18,14 @@ sat/target/release/sat python /absolute/script.py -- --read /absolute/script.py
 Registration defaults grant no filesystem or network access. Use absolute
 paths and explicit read/write grants after `--`. The runtime enforces these
 permissions; Python output capture is only presentation. Output and tracebacks
-are returned as text. Choose either `-c CODE` or a script path. Extra script
-arguments and an interactive REPL are not supported.
+are returned as text. Choose `-c CODE`, a script path, or `-m MODULE [ARGS...]`.
+Give SAT permission flags after `--` to keep them separate from module
+arguments. To import a module from the current directory, grant it with
+`-- --read "$PWD"`.
 
 The wrapper preloads a small standard-library profile for text, JSON, CSV, XML,
-math, archives, and in-memory SQLite. XML includes ElementTree (including XInclude
+math, archives, in-memory SQLite, `pickle`, and `unittest` with
+`unittest.mock`. XML includes ElementTree (including XInclude
 and cElementTree), DOM/minidom/pulldom/DOMBuilder, SAX and Expat. `test_xml.py`
 checks parsing, namespaces, Unicode, serialization, incremental parsing and
 host-enforced file grants, including denied external-entity file reads. Imports are captured at build time;

@@ -185,6 +185,9 @@ def stage(folder, wheels, requested):
 
 
 if __name__ == "__main__":
-    folder, wheels, sources = map(Path, sys.argv[1:4])
-    stage(folder, wheels, sys.argv[4:])
-    bundle_sources(wheels, sources)
+    if len(sys.argv) == 4 and sys.argv[1] == "--bundle-only":
+        bundle_sources(Path(sys.argv[2]), Path(sys.argv[3]))
+    else:
+        folder, wheels, sources = map(Path, sys.argv[1:4])
+        stage(folder, wheels, sys.argv[4:])
+        bundle_sources(wheels, sources)
