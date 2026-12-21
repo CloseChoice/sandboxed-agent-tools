@@ -1,5 +1,6 @@
 """Verify that source changes and artifact tampering invalidate the build cache."""
 import contextlib
+import importlib.util
 import io
 from pathlib import Path
 import subprocess
@@ -7,7 +8,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import build
+# Load this tool's builder even when the PyPA build package is installed.
+spec = importlib.util.spec_from_file_location(
+    "python_tool_build", Path(__file__).resolve().parents[1] / "build.py"
+)
+build = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(build)
 
 
 class BuildCacheTests(unittest.TestCase):
@@ -29,6 +35,12 @@ class BuildCacheTests(unittest.TestCase):
 
             def command(args, **kwargs):
                 if "componentize" in args:
+                    stage = Path(kwargs["cwd"])
+                    assert stage != root and not (stage / "target").exists()
+                    assert (stage / "app.py").is_file()
+                    if "native_app" in args:
+                        assert (stage / "native_app.py").is_file()
+                        assert (stage / "ssl.py").is_file()
                     builds.append(args)
                     Path(args[-1]).write_bytes(b"component " + str(len(builds)).encode())
                 return subprocess.CompletedProcess(args, 0, stdout=build.BUILDER)
@@ -59,6 +71,20 @@ class BuildCacheTests(unittest.TestCase):
                 with patch.object(build, "BUILDER", "different-version"):
                     build.build()
                 self.assertEqual(len(builds), 7)
+                (root / "native_app.py").write_text("# native wrapper")
+                native = target / "native"
+                native.mkdir()
+                for mod in ("_bz2", "_lzma", "_ssl", "mmap"):
+                    (native / f"{mod}.cpython-314-wasm32-wasi.so").touch()
+                (native / "ssl.py").write_text("# original")
+                build.build()
+                self.assertIn("native_app", builds[-1])
+                count = len(builds)
+                build.build()
+                self.assertEqual(len(builds), count)
+                (native / "ssl.py").write_text("# changed")
+                build.build()
+                self.assertEqual(len(builds), count + 1)
 
 
 if __name__ == "__main__":

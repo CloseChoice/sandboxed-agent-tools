@@ -7,7 +7,6 @@ import subprocess
 import sys
 import tempfile
 
-ROOT=Path(__file__).resolve().parent
 WRAPPER=Path.home()/'.codex/skills/sat/scripts/run_sat.py'
 
 CODE=r'''

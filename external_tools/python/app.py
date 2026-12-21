@@ -4,30 +4,49 @@ import io
 import traceback
 
 # componentize-py snapshots imports at build time. The portable stdlib profile
-# is exercised through WASI in test.py and test_xml.py; importing alone is insufficient
-# for modules with lazy dependencies.
+# is exercised through WASI in tests/test_stdlib.py and tests/test_xml.py
+# because some modules load their dependencies lazily.
 import argparse
 import collections
+import configparser
 import csv
 import datetime
 import decimal
+import difflib
+import doctest
+import filecmp
 import fractions
 import functools
 import hashlib
+import heapq
+import html.parser
+import importlib.abc
+import importlib.util
 import itertools
 import json
 import math
 import os
 import pathlib
+import pickle
+import pickletools
+import pkgutil
 import random
 import re
+import runpy
+import shlex
 import shutil
 import socket
 import sqlite3
 import statistics
 import sys
+import sysconfig
 import tarfile
 import tomllib
+import types
+import unittest
+import unittest._log
+import unittest.mock
+import uuid
 import zipfile
 
 # XML parsers and lazy DOM/SAX drivers must be reachable in the snapshot too.
@@ -45,15 +64,24 @@ import xml.parsers.expat
 import mimetypes
 
 # Lazy dependencies used by the profile's supported operations.
+import _ast_unparse
 import _strptime
 import encodings.cp437
 import encodings.ascii
 import encodings.latin_1
+import encodings.raw_unicode_escape
+import encodings.unicode_escape
+import encodings.utf_8_sig
 import encodings.utf_16
 import encodings.utf_16_be
 import encodings.utf_16_le
 import gzip
+import http.server
 import locale
+
+# Load CPython's target-specific configuration before the snapshot drops
+# access to the build-time standard library.
+sysconfig.get_config_vars()
 
 import encodings.idna
 import sat_http
@@ -63,17 +91,47 @@ import wit_world
 from componentize_py_types import Err
 
 
+# runpy cannot reopen stdlib sources after componentization. Save the actual
+# CLI code while the files are available, without executing unittest's CLI.
+def _entrypoint(name):
+    spec = importlib.util.find_spec(name)
+    return spec, spec.loader.get_code(name)
+
+
+_ENTRYPOINTS = {name: _entrypoint(name) for name in (
+    "unittest.__main__", "doctest", "pickletools", "uuid",
+)}
+
+
 class WitWorld(wit_world.WitWorld):
-    def run(self, code: str | None, script: str | None) -> str:
+    def run(
+        self, code: str | None, script: str | None, module: list[str] | None
+    ) -> str:
         output = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
             try:
-                if (code is None) == (script is None):
-                    raise ValueError("provide exactly one of -c or a script path")
+                if sum(value is not None for value in (code, script, module)) != 1:
+                    raise ValueError("provide exactly one of -c, -m or a script path")
                 # Presentation/path setup only; the host enforces file grants.
                 if "PWD" in os.environ:
                     os.chdir(os.environ["PWD"])
-                namespace = {"__name__": "__main__"}
+                if module is not None:
+                    if not module or not module[0]:
+                        raise ValueError("provide a module name after -m")
+                    if "PWD" in os.environ:
+                        sys.path.insert(0, os.getcwd())
+                    sys.argv = module
+                    name = "unittest.__main__" if module[0] == "unittest" else module[0]
+                    if name in _ENTRYPOINTS:
+                        spec, code = _ENTRYPOINTS[name]
+                        runpy._run_module_code(code, mod_name="__main__", mod_spec=spec)
+                    else:
+                        runpy.run_module(module[0], run_name="__main__", alter_sys=True)
+                    return output.getvalue()
+                # unittest.main() and doctest.testmod() discover the executing module.
+                main = types.ModuleType("__main__")
+                sys.modules["__main__"] = main
+                namespace = vars(main)
                 if script is not None:
                     filename = script
                     namespace["__file__"] = script

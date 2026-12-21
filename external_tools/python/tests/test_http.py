@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 LOGGER = Path.home() / ".codex/skills/sat/scripts/run_sat.py"
 
 
@@ -94,6 +94,8 @@ else:
 """
             # Registration defaults deny HTTP without requiring an explicit override.
             assert "denied" in invoke("python", "-c", prelude + denied)
+            # A bundled SSL module must not divert HTTPS to the socket handler.
+            assert "denied" in invoke("python", "-c", prelude + denied.replace("http:", "https:"))
             assert hits["/json"] == 0
             output = run(f"""
 with urllib.request.urlopen({base + '/json'!r}) as response:
