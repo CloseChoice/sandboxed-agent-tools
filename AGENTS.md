@@ -318,6 +318,26 @@ Implement in this order unless there is a concrete blocker:
 
 Keep the MVP narrow enough to test adoption quickly.
 
+## Release version checks
+
+For every new SAT version, update `sat/Cargo.toml` and the local
+`sandboxed-agent-tools` entry in `sat/Cargo.lock` together. Check the release
+instructions and installer examples for stale versions. Each Rust tool’s
+`tool.toml`, `Cargo.toml`, and lockfile must agree on its own version.
+Tool versions are independent of the SAT bundle version.
+
+Before creating or pushing a release tag, run these checks from the exact
+commit to be tagged in a clean checkout. Set `RELEASE_TAG` to the intended
+tag, including the `v` prefix and any prerelease suffix.
+
+```sh
+python3 scripts/release.py --check-tag "$RELEASE_TAG"
+python3 -m unittest discover -s scripts -p 'test_*.py'
+```
+
+Stop if either check fails. A passing branch build alone does not validate
+the intended tag.
+
 ## Testing
 
 Tests must verify security boundaries, not just successful execution.
