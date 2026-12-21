@@ -58,15 +58,17 @@ Currently we allow the following permissions for the sandboxes:
 The Linux x86_64 installer downloads GitHub Release assets and verifies their
 SHA-256 checksums.
 
-To install SAT and all five default tools from the published prerelease:
+Install SAT and all five default tools from a release with published assets.
+This example pins `v0.1.0`.
 
 ```sh
-curl -fsSL https://github.com/CloseChoice/sandboxed-agent-tools/releases/download/v0.1.0/install.sh | bash -s -- --version v0.1.0 default-tools
+tag=v0.1.0
+curl -fsSL "https://github.com/CloseChoice/sandboxed-agent-tools/releases/download/$tag/install.sh" | bash -s -- --version "$tag" default-tools
 ```
 
 Replace `default-tools` with a comma-separated list such as `python,jaq`, or
-omit it to install only SAT. Use the same tag in the URL and in `--version`.
-GitHub's `latest` URL is available once a stable release is published.
+omit it to install only SAT. For another version, set `tag` to the release tag
+so the installer URL and `--version` stay in sync.
 
 SAT is installed to `~/.local/bin`; change this with `--bin-dir DIRECTORY`.
 If needed, add that directory to your shell's PATH:
@@ -437,20 +439,21 @@ missing or extra assets.
 
 Branch pushes, pull requests, and manual runs produce Actions artifacts.
 Only a pushed `v*` tag publishes a GitHub release. `sat/Cargo.toml` defines
-the bundle version, currently `0.1.0`. Rust tool metadata and lockfiles must
+the bundle version. Rust tool metadata and lockfiles must
 match each tool's own Cargo version; Python-based tools keep their versions
 in `tool.toml`.
 
-With SAT at `0.1.0`, tag `v0.1.0-dev.1` to publish a prerelease. Its native
-archives include `0.1.0-dev.1` in their names, and `sat --version` reports
-`0.1.0`. Install it by specifying `0.1.0-dev.1` explicitly.
+A prerelease tag can extend the host version. For example, a host at
+`0.1.0` accepts `v0.1.0-dev.1`. Its native archives include `0.1.0-dev.1`
+in their names, and `sat --version` reports `0.1.0`.
 
-After reviewing the committed sources and successful CI checks:
+After reviewing the committed sources and successful CI checks, set
+`RELEASE_TAG` to the intended tag and verify it before publishing.
 
 ```sh
-python3 scripts/release.py --check-tag v0.1.0
-git tag -a v0.1.0 -m "SAT 0.1.0"
-git push origin v0.1.0
+python3 scripts/release.py --check-tag "${RELEASE_TAG:?Set the intended v-prefixed release tag}" &&
+  git tag -a "$RELEASE_TAG" -m "SAT ${RELEASE_TAG#v}" &&
+  git push origin "refs/tags/$RELEASE_TAG"
 ```
 
 These commands are explicit publishing steps. See [release.md](release.md)
