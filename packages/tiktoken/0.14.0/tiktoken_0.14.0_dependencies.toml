@@ -1,5 +1,0 @@
-requires = [
-  "regex",
-  "requests",
-  "blobfile>=3; extra == \"blobfile\"",
-]

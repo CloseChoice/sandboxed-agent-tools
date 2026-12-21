@@ -23,9 +23,6 @@ pub struct ToolSettings {
     pub read_globs: Vec<String>,
     #[serde(skip)]
     pub replaced_grants: Vec<String>,
-    /// Exact outbound TCP endpoints granted for this invocation.
-    #[serde(skip)]
-    pub tcp_endpoints: Vec<std::net::SocketAddr>,
     /// Explicit authority over a debugging endpoint, independent of HTTP grants.
     #[serde(
         default,
@@ -71,7 +68,6 @@ impl Default for ToolSettings {
         Self {
             read_globs: vec![],
             replaced_grants: vec![],
-            tcp_endpoints: vec![],
             cdp_endpoint: None,
             alias: None,
             file_permissions: Default::default(),

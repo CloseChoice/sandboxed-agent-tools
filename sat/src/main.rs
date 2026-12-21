@@ -2,9 +2,9 @@ use anyhow::Result;
 use clap::Parser;
 // todo: this is not safe agent tools ->
 use sandboxed_agent_tools::{
-    cli::{self, Action, Cli, DashboardAction, PythonVenvAction},
+    cli::{self, Action, Cli},
     config::{self, Configuration},
-    dashboard, history, python_venv, registry,
+    registry,
 };
 
 #[tokio::main]
@@ -70,68 +70,14 @@ async fn run() -> Result<()> {
                 println!("{}", toml::to_string_pretty(&config)?);
             }
         }
-        Action::PythonVenv {
-            command:
-                PythonVenvAction::Install {
-                    requirements,
-                    name,
-                    registry,
-                    packages_dir,
-                    replace,
-                },
-        } => {
-            let (bytes, metadata) =
-                python_venv::build(&requirements, &name, &registry, packages_dir.as_deref())?;
-            registry::register_generated(&bytes, &metadata, replace, &home, &cwd)?;
-            println!("Installed {} {}", metadata.name, metadata.version);
-        }
-        Action::PythonVenv {
-            command: PythonVenvAction::Remove { name },
-        } => {
-            registry::unregister_python_venv(&name, &home, &cwd)?;
-            println!("Removed Python environment {name}");
-        }
-        Action::Dashboard {
-            command,
-            port,
-            no_open,
-        } => match command {
-            Some(DashboardAction::Enable) => history::set_enabled(&home, true)?,
-            Some(DashboardAction::Disable) => history::set_enabled(&home, false)?,
-            Some(DashboardAction::Reset) => history::reset(&home)?,
-            None => dashboard::serve(&home, port, !no_open)?,
-        },
         Action::Run(args) => {
             let config = Configuration::effective(&home, &cwd)?;
             let name = config.resolve(&args[0]);
             let mut settings = config.tools.get(&name).cloned().unwrap_or_default();
             let tool_args = cli::apply_permission_overrides(&args[1..], &mut settings)?;
-            let start = std::time::Instant::now();
-            let invocation = match history::Invocation::begin(&home, &name, &args[1..]) {
-                Ok(invocation) => invocation,
-                Err(error) => {
-                    eprintln!("Could not record execution history: {error:#}");
-                    None
-                }
-            };
-            let result = async {
-                registry::load(&home, &name)?
-                    .run(&tool_args, &settings, &home, &cwd)
-                    .await
-            }
-            .await;
-            if let Some(record) = invocation {
-                let code = result.as_ref().err().map_or(0, |error| {
-                    error
-                        .downcast_ref::<sandboxed_agent_tools::runtime::ToolExit>()
-                        .map_or(1, |status| status.0 as u8)
-                });
-                let message = result.as_ref().err().map(|error| format!("{error:#}"));
-                if let Err(error) = record.finish(start.elapsed(), code, message.as_deref()) {
-                    eprintln!("Could not finish execution history: {error:#}");
-                }
-            }
-            result?;
+            registry::load(&home, &name)?
+                .run(&tool_args, &settings, &home, &cwd)
+                .await?;
         }
     }
     Ok(())

@@ -39,13 +39,3 @@ test-results/
 # Generated Python packaging probes
 /python-venv-test-package/
 *.egg-info/
-
-# Local development environments
-.env
-.env.*
-!.env.example
-.venv/
-venv/
-*.py[cod]
-build/
-.ipynb_checkpoints/

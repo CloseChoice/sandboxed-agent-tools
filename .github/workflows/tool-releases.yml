@@ -104,9 +104,7 @@ jobs:
         run: python3 -m unittest discover -s external_tools/python -p 'test_build.py'
       - name: Cross-compile CPython stdlib extensions
         if: matrix.tool == 'python'
-        run: |
-          python3 -m pip install wheel==0.45.1
-          python3 external_tools/python/build_native.py
+        run: python3 external_tools/python/build_native.py
       - name: Build the installable WASI archive
         run: bash "external_tools/$TOOL/package.sh" tar
       - name: Verify archive contents and metadata

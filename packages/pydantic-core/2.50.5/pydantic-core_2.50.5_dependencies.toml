@@ -1,3 +1,0 @@
-requires = [
-  "typing-extensions>=4.16.0",
-]

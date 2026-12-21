@@ -471,12 +471,6 @@ python3 external_tools/check_archives.py --complete \
 Build outputs, local toolchains, credentials, personal sample data, logs,
 and research checkouts are ignored by Git. Dependency lockfiles are tracked.
 
-## Named Python environments
-
-Use `sat python-venv install` to build and register a WASI Python environment.
-See the [Python package catalog](packages/README.md) and the
-[NumPy test example](external_tools/python/recipes/numpy_example/README.md).
-
 ## Execution limits
 
 SAT runs tools without Wasmtime fuel metering; legacy package `fuel` values

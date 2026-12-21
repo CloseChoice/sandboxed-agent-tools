@@ -370,7 +370,7 @@ impl LoadedTool {
                     "tool": self.metadata,
                     "parameters": self.params.iter().map(|(name,t)| json!({"name":name,"type":format!("{t:?}")})).collect::<Vec<_>>(),
                     "resources": self.filesystem_imports, "uses_http": self.uses_http,
-                    "permissions": ["--read", "--write", "--allow-http", "--deny-http", "--allow-tcp"],
+                    "permissions": ["--read", "--write", "--allow-http", "--deny-http"],
                 }))?
             );
             return Ok(());
@@ -452,22 +452,9 @@ impl LoadedTool {
             );
         }
         let mut wasi = WasiCtxBuilder::new();
-        let tcp_endpoints = settings.tcp_endpoints.clone();
-        wasi.allow_tcp(!tcp_endpoints.is_empty())
+        wasi.allow_tcp(false)
             .allow_udp(false)
-            .allow_ip_name_lookup(false)
-            .socket_addr_check(move |address, usage| {
-                use wasmtime_wasi::sockets::SocketAddrUse;
-                let allowed = !tcp_endpoints.is_empty()
-                    && match usage {
-                        SocketAddrUse::TcpConnect => tcp_endpoints.contains(&address),
-                        // Wasmtime checks the wildcard ephemeral bind before connect.
-                        // Listening and choosing a source interface or port stay denied.
-                        SocketAddrUse::TcpBind => address.ip().is_unspecified() && address.port() == 0,
-                        _ => false,
-                    };
-                Box::pin(async move { allowed })
-            });
+            .allow_ip_name_lookup(false);
         let stdout = MemoryOutputPipe::new(16 * 1024 * 1024);
         let stderr = MemoryOutputPipe::new(1024 * 1024);
         if self.metadata.command_output {

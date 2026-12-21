@@ -246,8 +246,7 @@ fn review_suggested_permissions(
                 crate::access::match_patterns(&chosen).map(|_| ())
             } else {
                 chosen.iter().try_for_each(|p| {
-                    let host = p.split_once("::").map_or(p.as_str(), |(host, _)| host);
-                    let path = crate::access::expand_path(host, home, cwd)?;
+                    let path = crate::access::expand_path(p, home, cwd)?;
                     ensure!(path.exists(), "grant path must exist");
                     Ok(())
                 })
@@ -367,87 +366,42 @@ pub async fn register(
     }
     effective.check_aliases(&installed)?;
     local.tools.insert(name.clone(), chosen);
-    publish_tool(temporary.path(), &destination, force, || {
-        config::save(&config::project_config(cwd), &local)
-    })?;
-    writeln!(output, "Registered {name} (compiled and ready to run)")?;
-    Ok(())
-}
-
-/// Register a locally built and validated environment without granting permissions.
-pub fn register_generated(
-    bytes: &[u8],
-    metadata: &ToolMetadata,
-    replace: bool,
-    home: &Path,
-    cwd: &Path,
-) -> Result<()> {
-    let manifest = toml::to_string(metadata)?;
-    let metadata = ToolMetadata::parse(&manifest)?;
-    let source = tempfile::tempdir()?;
-    fs::write(source.path().join("tool.wasm"), bytes)?;
-    fs::write(source.path().join("tool.toml"), manifest)?;
-    fs::write(source.path().join("defaults.toml"), "")?;
-    let mut installed = registered_tool_names(home)?;
-    if !installed.contains(&metadata.name) {
-        installed.push(metadata.name.clone());
-    }
-    Configuration::effective(home, cwd)?.check_aliases(&installed)?;
-    let destination = home.join("tools").join(&metadata.name);
-    publish_tool(source.path(), &destination, replace, || Ok(()))
-}
-
-fn publish_tool(
-    source: &Path,
-    destination: &Path,
-    replace: bool,
-    finish: impl FnOnce() -> Result<()>,
-) -> Result<()> {
-    let tools = destination.parent().context("missing tools directory")?;
-    fs::create_dir_all(tools)?;
-    let stage = tempfile::tempdir_in(tools)?;
+    fs::create_dir_all(&tools)?;
+    let stage = tempfile::tempdir_in(&tools)?;
     let staged_tool = stage.path().join("new");
     fs::create_dir(&staged_tool)?;
     for file in REQUIRED_PACKAGE_FILES {
-        fs::copy(source.join(file), staged_tool.join(file))?;
+        fs::copy(temporary.path().join(file), staged_tool.join(file))?;
     }
     for file in OPTIONAL_PACKAGE_FILES {
-        let path = source.join(file);
-        if path.try_exists()? {
-            fs::copy(path, staged_tool.join(file))?;
+        let source = temporary.path().join(file);
+        if source.try_exists()? {
+            fs::copy(source, staged_tool.join(file))?;
         }
     }
     let backup = stage.path().join("old");
     let existed = destination.try_exists()?;
-    ensure!(!existed || replace, "tool already exists");
     if existed {
-        fs::rename(destination, &backup)?;
+        fs::rename(&destination, &backup)?;
     }
-    if let Err(error) = fs::rename(&staged_tool, destination) {
+    if let Err(e) = fs::rename(&staged_tool, &destination) {
         if existed {
-            fs::rename(&backup, destination)?;
+            fs::rename(&backup, &destination)?;
         }
-        return Err(error.into());
+        return Err(e.into());
     }
-    if let Err(error) = finish() {
-        fs::remove_dir_all(destination)?;
+    if let Err(e) = config::save(&config::project_config(cwd), &local) {
+        fs::remove_dir_all(&destination)?;
         if existed {
-            fs::rename(&backup, destination)?;
+            fs::rename(&backup, &destination)?;
         }
-        return Err(error);
+        return Err(e);
     }
+    writeln!(output, "Registered {name} (compiled and ready to run)")?;
     Ok(())
 }
 
 pub fn unregister(name: &str, home: &Path, cwd: &Path) -> Result<()> {
-    unregister_tool(name, home, cwd, false)
-}
-
-pub fn unregister_python_venv(name: &str, home: &Path, cwd: &Path) -> Result<()> {
-    unregister_tool(name, home, cwd, true)
-}
-
-fn unregister_tool(name: &str, home: &Path, cwd: &Path, python_venv_only: bool) -> Result<()> {
     let dir = registered_tool_directory(home, name)?;
     let paths = [home.join("config.toml"), config::project_config(cwd)];
     let mut changes = vec![];
@@ -460,21 +414,6 @@ fn unregister_tool(name: &str, home: &Path, cwd: &Path, python_venv_only: bool) 
     let temporary = tempfile::tempdir_in(home.join("tools"))?;
     let backup = temporary.path().join("tool");
     fs::rename(&dir, &backup)?;
-    if python_venv_only {
-        // Earlier Python environments used the same description in their manifests.
-        let validate = || -> Result<()> {
-            let metadata = ToolMetadata::parse(&fs::read_to_string(backup.join("tool.toml"))?)?;
-            ensure!(
-                metadata.name == name && metadata.description == crate::python_venv::DESCRIPTION,
-                "{name} is not a SAT Python environment"
-            );
-            Ok(())
-        };
-        if let Err(error) = validate() {
-            fs::rename(&backup, &dir)?;
-            return Err(error);
-        }
-    }
     for (i, (path, _, c)) in changes.iter().enumerate() {
         if let Err(e) = config::save(path, c) {
             for (path, bytes, _) in changes.iter().take(i) {

@@ -1,9 +1,0 @@
-name = "regex"
-version = "2026.12.10"
-format = "package-sdist"
-source = "https://files.pythonhosted.org/packages/d0/26/2cd27250d7c1734919a02a3a4db7212e4ea3615ccf24109d9f5bc4258692/regex-2026.12.10.tar.gz"
-sha256 = "85c33bab61df950b78b0084d72bd1ef636da68aaab453bd7a9852d3cbdb98c0f"
-package-path = "regex"
-startup-imports = ["pickle"]
-extension-module = "_regex"
-c-sources = ["src/_regex.c", "src/_regex_unicode.c"]

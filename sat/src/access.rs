@@ -118,25 +118,7 @@ impl Access {
         // wtf, why text? isn't permission the better name?
         for (permission_list, write) in [(&settings.read, false), (&settings.write, true)] {
             for file_dir_path in permission_list {
-                let (host, alias) = file_dir_path
-                    .split_once("::")
-                    .map_or((file_dir_path.as_str(), None), |(host, alias)| {
-                        (host, Some(alias))
-                    });
-                let path = expand_path(host, home, cwd)?;
-                let guest = if let Some(alias) = alias {
-                    ensure!(
-                        alias.starts_with('/')
-                            && alias[1..]
-                                .split('/')
-                                .all(|part| { !part.is_empty() && !matches!(part, "." | "..") })
-                            && !alias.contains(['\\', ':']),
-                        "invalid guest mount path"
-                    );
-                    alias.to_owned()
-                } else {
-                    convert_to_guest_path(&path)?
-                };
+                let path = expand_path(file_dir_path, home, cwd)?;
                 let meta = std::fs::symlink_metadata(&path).context("grant path must exist")?;
                 ensure!(
                     !meta.file_type().is_symlink(),
@@ -149,16 +131,12 @@ impl Access {
                 // If some files overlap, e.g. have read and write permissions, through ancestors,
                 // we resolve this correctly
                 let canonical_path = std::fs::canonicalize(&path)?;
-                if let Some(grant) = grants.iter_mut().find(|r| r.guest == guest) {
-                    ensure!(
-                        grant.path == canonical_path,
-                        "multiple grants target {guest}"
-                    );
+                if let Some(grant) = grants.iter_mut().find(|r| r.path == canonical_path) {
                     grant.write |= write;
                     continue;
                 }
                 grants.push(FilesystemGrant {
-                    guest,
+                    guest: convert_to_guest_path(&path)?,
                     path: canonical_path,
                     write,
                     directory: meta.is_dir(),
@@ -181,10 +159,7 @@ impl Access {
             // Narrowing a configured directory to a file must preserve the directory's
             // coordinate system for exclusion patterns such as "private/*.py".
             for value in &settings.replaced_grants {
-                let host = value
-                    .split_once("::")
-                    .map_or(value.as_str(), |(host, _)| host);
-                let path = expand_path(host, home, cwd)?;
+                let path = expand_path(value, home, cwd)?;
                 match std::fs::metadata(&path) {
                     Ok(meta) => access
                         .exclusion_roots
@@ -436,32 +411,6 @@ mod tests {
         }
         apply_permission_overrides(&args, &mut settings)?;
         Access::for_invocation(&settings, &cwd.join("registry"), cwd)
-    }
-
-    #[test]
-    fn guest_mount_alias_uses_the_same_host_permissions() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let source = temp.path().join("source");
-        let registry = temp.path().join("registry");
-        std::fs::create_dir(&source)?;
-        std::fs::create_dir(&registry)?;
-        let settings = FilePermissions {
-            read: vec![format!("{}::/upstream", source.display())],
-            ..Default::default()
-        };
-        let access = Access::new(&settings, &registry, temp.path())?;
-        let host = access
-            .resolve_guest_path_to_host_path("/upstream/test.py")
-            .unwrap();
-        assert_eq!(host, source.canonicalize()?.join("test.py"));
-        assert!(access.authorize(&host, true).is_err());
-        assert!(access.authorize(&host, false).is_ok());
-        assert!(
-            access
-                .resolve_guest_path_to_host_path("/elsewhere/test.py")
-                .is_none()
-        );
-        Ok(())
     }
 
     #[test]

@@ -14,9 +14,7 @@ For offline builds pass `--sources DIR` with the four archives named in
 
 ```sh
 export WASI_SDK_PATH=/path/to/wasi-sdk-34.0
-python3.14 -m venv external_tools/python/target/build-env
-external_tools/python/target/build-env/bin/python -m pip install wheel==0.45.1
-external_tools/python/target/build-env/bin/python external_tools/python/build_native.py
+python3.14 external_tools/python/build_native.py
 ```
 
 Package the component from the repository root. Packaging uses the extensions
@@ -72,8 +70,7 @@ unavailable. The component has no `ctypes` or host shared-library access.
 
 The `ssl` module uses single-threaded OpenSSL 3.5.10. Use `SSLContext` and
 `MemoryBIO` for in-memory TLS with explicit trust roots. The default component
-has no raw socket transport. The [separate TLS recipe](../../packages/sat-cpython-ssl/3.14.0/)
-covers direct TCP connections with explicit endpoint grants.
+has no raw socket transport.
 
 The builder caches by pinned componentizer version, host Python version,
 native extension contents and wrapper/WIT source content, and verifies the cached component digest. Changed

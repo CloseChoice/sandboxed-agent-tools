@@ -60,8 +60,6 @@ pub const RESERVED: &[&str] = &[
     "unregister",
     "config",
     "chrome-session",
-    "python-venv",
-    "dashboard",
 ];
 
 pub fn valid_name(name: &str) -> bool {

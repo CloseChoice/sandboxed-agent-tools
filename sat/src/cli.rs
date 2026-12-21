@@ -5,7 +5,7 @@
 /// sat <command> (e.g. list, config, register, etc.)
 /// And tool calling
 /// sat <toolname> <toolarg1> <toolarg2> --<toolkwarg1> <toolkwargvalue1> ... --
-/// --<read/write/allow-http/deny-http/allow-tcp> <path or endpoint>
+/// --<read/write/allow-http/deny_http> <path or uri>
 use crate::config::ToolSettings;
 use anyhow::Result;
 use clap::{ArgAction, Parser, Subcommand};
@@ -53,54 +53,8 @@ pub enum Action {
     Unregister { tool: String },
     /// Show effective settings.
     Config { tool: Option<String> },
-    /// Manage isolated WASI Python environments.
-    PythonVenv {
-        #[command(subcommand)]
-        command: PythonVenvAction,
-    },
-    /// Open the local execution dashboard or manage opt-in history.
-    Dashboard {
-        #[command(subcommand)]
-        command: Option<DashboardAction>,
-        #[arg(long, default_value_t = 7331)]
-        port: u16,
-        #[arg(long)]
-        no_open: bool,
-    },
     #[command(external_subcommand)]
     Run(Vec<String>),
-}
-
-#[derive(Subcommand)]
-pub enum PythonVenvAction {
-    /// Build a named WASI Python environment from wheels and optional local packages.
-    Install {
-        #[arg(required = true)]
-        requirements: Vec<String>,
-        #[arg(long)]
-        name: String,
-        #[arg(long, default_value = "pypi")]
-        registry: String,
-        #[arg(long)]
-        packages_dir: Option<std::path::PathBuf>,
-        #[arg(long)]
-        replace: bool,
-    },
-    /// Remove an installed WASI Python environment.
-    Remove {
-        #[arg(long)]
-        name: String,
-    },
-}
-
-#[derive(Subcommand)]
-pub enum DashboardAction {
-    /// Start recording tool invocations.
-    Enable,
-    /// Stop recording tool invocations.
-    Disable,
-    /// Delete recorded tool invocations.
-    Reset,
 }
 
 #[derive(Parser, Default)]
@@ -111,15 +65,12 @@ struct Permissions {
     allow_cdp: Option<String>,
     #[arg(long, action=ArgAction::Append, num_args=0..=1, default_missing_value="", value_name="PATH")]
     read: Option<Vec<String>>,
-    #[arg(long, alias = "read-write", action=ArgAction::Append, num_args=0..=1, default_missing_value="", value_name="PATH")]
+    #[arg(long, action=ArgAction::Append, num_args=0..=1, default_missing_value="", value_name="PATH")]
     write: Option<Vec<String>>,
     #[arg(long, action=ArgAction::Append, num_args=0..=1, default_missing_value="", conflicts_with="deny_http",value_name="HOSTNAME")]
     allow_http: Option<Vec<String>>,
     #[arg(long, action=ArgAction::Append, num_args=0..=1, default_missing_value="", conflicts_with="allow_http",value_name="HOSTNAME")]
     deny_http: Option<Vec<String>>,
-    /// Allow an outbound TCP connection to one numeric IP and port.
-    #[arg(long, action = ArgAction::Append, value_name = "IP:PORT")]
-    allow_tcp: Vec<std::net::SocketAddr>,
 }
 
 pub fn apply_permission_overrides(
@@ -133,13 +84,11 @@ pub fn apply_permission_overrides(
             [
                 "--read",
                 "--write",
-                "--read-write",
                 // Reserve the retired flags so clap rejects them even in first position.
                 "--deny-read",
                 "--deny-write",
                 "--allow-http",
                 "--deny-http",
-                "--allow-tcp",
                 "--allow-cdp",
             ]
             .iter()
@@ -151,13 +100,6 @@ pub fn apply_permission_overrides(
     let permissions = Permissions::try_parse_from(
         std::iter::once("permissions".into()).chain(args[separator + 1..].iter().cloned()),
     )?;
-    for endpoint in &permissions.allow_tcp {
-        anyhow::ensure!(
-            !endpoint.ip().is_unspecified() && endpoint.port() != 0,
-            "--allow-tcp requires a destination IP and a nonzero port"
-        );
-    }
-    settings.tcp_endpoints = permissions.allow_tcp;
     if let Some(endpoint) = permissions.allow_cdp {
         crate::browser::validate_endpoint(&endpoint)?;
         settings.cdp_endpoint = Some(endpoint);
@@ -198,35 +140,6 @@ pub fn apply_permission_overrides(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn tcp_permissions_require_exact_numeric_destinations() {
-        let mut settings = ToolSettings::default();
-        let args = [
-            "-m",
-            "pytest",
-            "--",
-            "--allow-tcp",
-            "127.0.0.1:443",
-            "--allow-tcp=[::1]:8443",
-        ]
-        .map(String::from);
-        assert_eq!(
-            apply_permission_overrides(&args, &mut settings).unwrap(),
-            ["-m", "pytest"]
-        );
-        assert_eq!(
-            settings.tcp_endpoints,
-            [
-                "127.0.0.1:443".parse().unwrap(),
-                "[::1]:8443".parse().unwrap(),
-            ]
-        );
-        for endpoint in ["localhost:443", "127.0.0.1:0", "0.0.0.0:443", "*:443"] {
-            let args = ["--", "--allow-tcp", endpoint].map(String::from);
-            assert!(apply_permission_overrides(&args, &mut settings).is_err());
-        }
-    }
 
     #[test]
     fn filesystem_exclusions_are_configuration_only() {

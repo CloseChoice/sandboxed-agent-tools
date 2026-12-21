@@ -1,3 +1,0 @@
-[workspace]
-members = ["component"]
-resolver = "2"

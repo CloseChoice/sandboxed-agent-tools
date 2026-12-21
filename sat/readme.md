@@ -1,4 +1,4 @@
-# SAT: Sandboxed Agent Tools
+# SAT: Safe Agent Toolbox
 
 SAT is the native host for discovering and executing sandboxed tools. The current
 implementation is a CLI and runtime scaffold; it does not execute tools yet.

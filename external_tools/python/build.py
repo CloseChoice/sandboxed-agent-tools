@@ -59,7 +59,7 @@ def build():
         return output
     componentize = executables / ("componentize-py.exe" if os.name == "nt" else "componentize-py")
     # componentize-py scans import roots recursively for shared libraries.
-    # Exclude other recipes, downloaded sources and stale target artifacts.
+    # Exclude downloaded sources and stale target artifacts.
     with tempfile.TemporaryDirectory(dir=TARGET) as temporary:
         stage = Path(temporary)
         for name in ("app.py", "sat_http.py"):
