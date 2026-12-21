@@ -1,0 +1,26 @@
+--- a/Modules/mmapmodule.c
++++ b/Modules/mmapmodule.c
+@@ -933,6 +933,9 @@
+         return NULL;
+     }
+     Py_RETURN_NONE;
++#elif defined(__wasi__)
++    /* No shared writable files. Anonymous mappings have nothing to flush. */
++    Py_RETURN_NONE;
+ #elif defined(UNIX)
+     /* XXX flags for msync? */
+     if (-1 == msync(self->data + offset, size, MS_SYNC)) {
+@@ -1587,3 +1590,13 @@
++#ifdef __wasi__
++    /* wasi-libc copies file data into linear memory and cannot write it back.
++       Descriptor duplication is unavailable, so mappings own only the copy. */
++    if (fd != -1 && (prot & PROT_WRITE) && !(flags & MAP_PRIVATE)) {
++        return PyErr_Format(PyExc_NotImplementedError,
++                            "shared writable file mappings require msync");
++    }
++    trackfd = 0;
++#endif
++
+     if (PySys_Audit("mmap.__new__", "ini" _Py_PARSE_OFF_T,
+                     fd, map_size, access, offset) < 0) {
+         return NULL;

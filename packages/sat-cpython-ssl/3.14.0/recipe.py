@@ -22,7 +22,7 @@ OPENSSL = "openssl-3.5.10"
 OPENSSL_SHA256 = "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
 
 
-def build(work, sdk, jobs, openssl_archive, cpython_archive):
+def build_extension(work, sdk, jobs, openssl_archive, cpython_archive):
     env = dict(os.environ, WASI_SDK_PATH=str(sdk))
     if openssl_archive is None:
         openssl_archive = work / f"{OPENSSL}.tar.gz"
@@ -70,7 +70,7 @@ def build(work, sdk, jobs, openssl_archive, cpython_archive):
          "-o", module],
         env=env, check=True,
     )
-    package(work, cpython, openssl, module)
+    return cpython, openssl, module
 
 
 def package(work, cpython, openssl, module):
@@ -101,4 +101,5 @@ if __name__ == "__main__":
     if sys.version_info[:2] != (3, 14) or (sdk / "VERSION").read_text().splitlines()[0] != "34.0":
         parser.error("build with CPython 3.14 and WASI SDK 34.0")
     with tempfile.TemporaryDirectory() as work:
-        build(Path(work), sdk, args.jobs, args.openssl_source, args.cpython_source)
+        inputs = build_extension(Path(work), sdk, args.jobs, args.openssl_source, args.cpython_source)
+        package(Path(work), *inputs)

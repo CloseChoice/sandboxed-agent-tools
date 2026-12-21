@@ -56,6 +56,10 @@ def _response(future, url):
 
 
 class WasiHTTPHandler(urllib.request.HTTPHandler):
+    # With _ssl present, urllib also registers a socket-based HTTPSHandler.
+    # Route both protocols through the host before that handler is considered.
+    handler_order = urllib.request.HTTPHandler.handler_order - 1
+
     def http_open(self, req):
         parsed = urllib.parse.urlsplit(req.full_url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
