@@ -8,7 +8,8 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = Path(__file__).resolve().parent
+TESTS = Path(__file__).resolve().parent
+ROOT = TESTS.parent
 LOGGER = Path.home() / ".codex/skills/sat/scripts/run_sat.py"
 
 
@@ -264,7 +265,7 @@ else:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
             run(f"import socket; socket.create_connection(('127.0.0.1', {listener.getsockname()[1]}))", ok=False)
-        subprocess.run([sys.executable, str(ROOT / "test_xml.py"), "--sat", str(sat)],
+        subprocess.run([sys.executable, str(TESTS / "test_xml.py"), "--sat", str(sat)],
                        env=env, check=True)
     print("python: execution, stdlib/XML, file grants, read-only access, environment and network isolation passed")
 

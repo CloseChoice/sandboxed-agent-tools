@@ -1,5 +1,6 @@
 """Verify that source changes and artifact tampering invalidate the build cache."""
 import contextlib
+import importlib.util
 import io
 from pathlib import Path
 import subprocess
@@ -7,7 +8,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import build
+# Load this tool's builder even when the PyPA build package is installed.
+spec = importlib.util.spec_from_file_location(
+    "python_tool_build", Path(__file__).resolve().parents[1] / "build.py"
+)
+build = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(build)
 
 
 class BuildCacheTests(unittest.TestCase):

@@ -101,7 +101,7 @@ jobs:
           echo "WASI_SDK_PATH=$RUNNER_TEMP/wasi-sdk-34.0-x86_64-linux" >> "$GITHUB_ENV"
       - name: Check Python build-cache invalidation
         if: matrix.tool == 'python'
-        run: python3 -m unittest discover -s external_tools/python -p 'test_build.py'
+        run: python3 -m unittest discover -s external_tools/python/tests -p 'test_build.py'
       - name: Cross-compile CPython stdlib extensions
         if: matrix.tool == 'python'
         run: python3 external_tools/python/build_native.py
@@ -184,8 +184,8 @@ jobs:
         run: |
           mkdir -p external_tools/python/dist
           cp release-assets/python.tar external_tools/python/dist/python.tar
-          python3 external_tools/python/test.py --skip-build --require-native --sat sat/target/debug/sat
-          python3 external_tools/python/test_http.py --sat sat/target/debug/sat
+          python3 external_tools/python/tests/test_stdlib.py --skip-build --require-native --sat sat/target/debug/sat
+          python3 external_tools/python/tests/test_http.py --sat sat/target/debug/sat
 
   build-sat:
     name: SAT host (${{ matrix.target }})

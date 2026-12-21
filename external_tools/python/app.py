@@ -4,8 +4,8 @@ import io
 import traceback
 
 # componentize-py snapshots imports at build time. The portable stdlib profile
-# is exercised through WASI in test.py and test_xml.py; importing alone is insufficient
-# for modules with lazy dependencies.
+# is exercised through WASI in tests/test_stdlib.py and tests/test_xml.py
+# because some modules load their dependencies lazily.
 import argparse
 import collections
 import configparser

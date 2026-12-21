@@ -73,8 +73,8 @@ interface to the installed three-file package and the host-generated CLI.
 - **[Imported-tool integration tests](external_tools/test_imported_tools.py):**
   successful execution together with denied access, write restrictions, and
   symlink isolation.
-- **[Python tests](external_tools/python/test.py) and
-  [builder cache tests](external_tools/python/test_build.py):** actual WASI
+- **[Python tests](external_tools/python/tests/test_stdlib.py) and
+  [builder cache tests](external_tools/python/tests/test_build.py):** actual WASI
   execution, supported standard-library operations, capability restrictions,
   and cache invalidation when inputs or artifacts change.
 - **[Release workflow](.github/workflows/tool-releases.yml):** how packaged tools

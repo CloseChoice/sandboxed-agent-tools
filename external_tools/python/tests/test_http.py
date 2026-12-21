@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 LOGGER = Path.home() / ".codex/skills/sat/scripts/run_sat.py"
 
 
