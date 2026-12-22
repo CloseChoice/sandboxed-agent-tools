@@ -1,34 +1,31 @@
-name: Build and release SAT
+name: Build SAT
 
 on:
-  pull_request:
-    paths:
-      - 'external_tools/**'
-      - 'sat/**'
-      - 'rust-toolchain.toml'
-      - 'scripts/**'
-      - 'install.sh'
-      - '.github/workflows/tool-releases.yml'
   push:
     branches: ['**']
-    tags: ['v*']
-    paths:
-      - 'external_tools/**'
-      - 'sat/**'
-      - 'rust-toolchain.toml'
-      - 'scripts/**'
-      - 'install.sh'
-      - '.github/workflows/tool-releases.yml'
-  workflow_dispatch:
+  pull_request:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: tool-releases-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  group: sat-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
+  lint:
+    name: SAT lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check formatting
+        run: cargo fmt --manifest-path sat/Cargo.toml --all -- --check
+      - name: Clippy
+        run: cargo clippy --manifest-path sat/Cargo.toml --all-targets --locked
+
   versions:
     name: Check release versions
     runs-on: ubuntu-24.04
@@ -53,7 +50,7 @@ jobs:
           echo "tools=$(python3 scripts/release.py --matrix)" >> "$GITHUB_OUTPUT"
           echo "hosts=$(python3 scripts/host_release.py matrix)" >> "$GITHUB_OUTPUT"
       - name: Require the pushed tag to match the bundle version
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: github.ref_type == 'tag'
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: python3 scripts/release.py --check-tag "$RELEASE_TAG"
@@ -228,7 +225,7 @@ jobs:
         run: cargo test --locked --release --manifest-path sat/Cargo.toml --target "$HOST_TARGET"
       - name: Package the native executable
         env:
-          SAT_RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+          SAT_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: python3 scripts/host_release.py pack --target "$HOST_TARGET" --binary "sat/target/$HOST_TARGET/release/sat"
       - uses: actions/download-artifact@v8
         with:
@@ -236,7 +233,7 @@ jobs:
           path: smoke-tools
       - name: Test the packaged host with the portable jaq component
         env:
-          SAT_RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+          SAT_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: python3 scripts/host_release.py smoke dist/host/sat-* --target "$HOST_TARGET" --tool-archive smoke-tools/jaq.tar
       - uses: actions/upload-artifact@v7
         with:
@@ -245,10 +242,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-
   assemble:
     name: Assemble and verify release downloads
-    needs: [validate, build-sat]
+    needs: [lint, validate, build-sat]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -270,7 +266,7 @@ jobs:
           merge-multiple: true
       - name: Verify every expected host and tool archive
         env:
-          SAT_RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+          SAT_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
           python3 external_tools/check_archives.py --complete release-assets/*.tar
           python3 scripts/host_release.py verify release-assets
@@ -287,48 +283,3 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
           retention-days: 14
-
-  release:
-    name: Publish SAT and tool archives
-    needs: assemble
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.13'
-      - uses: actions/download-artifact@v8
-        with:
-          name: sat-release
-          path: release-assets
-      - name: Verify assembled release checksums
-        working-directory: release-assets
-        run: sha256sum --check SHA256SUMS
-      - name: Publish GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          assets=(release-assets/*.tar release-assets/*.tar.gz release-assets/install.sh release-assets/SHA256SUMS)
-          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
-            # Reruns can finish an interrupted upload without creating another release.
-            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
-            if [[ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" == true ]]; then
-              gh release edit "$RELEASE_TAG" --draft=false
-            fi
-          else
-            options=(--verify-tag --generate-notes --title "$RELEASE_TAG")
-            if [[ "${RELEASE_TAG%%+*}" == *-* ]]; then
-              options+=(--prerelease)
-            fi
-            gh release create "$RELEASE_TAG" "${assets[@]}" "${options[@]}"
-          fi

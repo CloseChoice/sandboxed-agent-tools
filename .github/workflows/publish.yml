@@ -1,0 +1,55 @@
+name: Publish SAT
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sat-publish-${{ github.ref }}
+
+jobs:
+  build:
+    # Only a newly pushed release tag may start a publication.
+    if: github.event.created
+    uses: ./.github/workflows/build.yml
+
+  publish:
+    name: Publish SAT and tool archives
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: sat-release
+          path: release-assets
+      - name: Verify assembled release checksums
+        working-directory: release-assets
+        run: sha256sum --check SHA256SUMS
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          assets=(release-assets/*.tar release-assets/*.tar.gz release-assets/install.sh release-assets/SHA256SUMS)
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            # Reruns can finish an interrupted upload without creating another release.
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+            if [[ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" == true ]]; then
+              gh release edit "$RELEASE_TAG" --draft=false
+            fi
+          else
+            options=(--verify-tag --generate-notes --title "$RELEASE_TAG")
+            if [[ "${RELEASE_TAG%%+*}" == *-* ]]; then
+              options+=(--prerelease)
+            fi
+            gh release create "$RELEASE_TAG" "${assets[@]}" "${options[@]}"
+          fi
