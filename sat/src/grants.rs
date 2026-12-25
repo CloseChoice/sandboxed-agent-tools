@@ -270,7 +270,9 @@ impl HostDescriptor for RuntimeState {
     ) -> FsResult<(Vec<u8>, bool)> {
         if let Some(id) = self.package_id(&fd) {
             let data = self.package_fs()?.read_from(id, offset)?;
-            let n = data.len().min(len.min(65536) as usize);
+            let n = data
+                .len()
+                .min(len.min(self.max_io_size.get() as u64) as usize);
             return Ok((data[..n].to_vec(), n == data.len()));
         }
         self.authorize_descriptor(&fd, false)?;
@@ -554,8 +556,10 @@ impl HostDescriptor for RuntimeState {
     ) -> FsResult<Resource<DynInputStream>> {
         if let Some(id) = self.package_id(&fd) {
             let data = self.package_fs()?.read_from(id, offset)?;
-            let stream: DynInputStream =
-                Box::new(wasmtime_wasi::p2::pipe::MemoryInputPipe::new(data));
+            let stream: DynInputStream = Box::new(package_fs::PackageStream {
+                data,
+                limit: self.max_io_size,
+            });
             return Ok(self.table.push(stream)?);
         }
         self.authorize_descriptor(&fd, false)?;

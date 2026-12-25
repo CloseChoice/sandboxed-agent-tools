@@ -7,6 +7,16 @@ import traceback
 # is exercised through WASI in tests/test_stdlib.py and tests/test_xml.py
 # because some modules load their dependencies lazily.
 import argparse
+# Wheel submodules may import these after the builder unmounts the stdlib.
+import asyncio
+import contextvars
+import email.generator
+import email.policy
+import email.mime.multipart
+import email.mime.text
+import logging.handlers
+import platform
+import zoneinfo
 import collections
 import configparser
 import csv

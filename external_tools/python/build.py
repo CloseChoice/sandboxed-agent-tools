@@ -43,16 +43,8 @@ def stage_component(stage, componentize, output, *, site=None, modules=()):
         if not all(name.isascii() and name.isidentifier() for name in modules):
             raise ValueError("invalid guest import name")
         source += f"""
-# Process .pth hooks in the guest only, after the standard library is ready.
-import site as _sat_site
-for _sat_path in list(sys.path):
-    if _sat_path and os.path.isdir(_sat_path):
-        _sat_site.addsitedir(_sat_path)
-import importlib as _sat_importlib
-for _sat_name in {list(modules)!r}:
-    _sat_importlib.import_module(_sat_name)
 import sat_package_resources
-sat_package_resources.install()
+sat_package_resources.preload({list(modules)!r})
 """
     (stage / "app.py").write_text(source, encoding="utf-8")
     return [

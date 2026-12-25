@@ -11,6 +11,31 @@ SITE = "/1"
 ROOT = "/sat-packages"
 
 
+def preload(names):
+    """Compile wheel source under its runtime filename, including nested code."""
+    import importlib
+    import os
+    import site
+
+    original = machinery.SourceFileLoader.source_to_code
+
+    def source_to_code(loader, data, path, *, _optimize=-1):
+        if isinstance(path, str) and path.startswith(SITE + "/"):
+            path = ROOT + path[len(SITE):]
+        return original(loader, data, path, _optimize=_optimize)
+
+    machinery.SourceFileLoader.source_to_code = source_to_code
+    try:
+        for path in list(sys.path):
+            if path and os.path.isdir(path):
+                site.addsitedir(path)
+        for name in names:
+            importlib.import_module(name)
+    finally:
+        machinery.SourceFileLoader.source_to_code = original
+    install()
+
+
 def install():
     # Warm lazy stdlib adapters before componentize-py unmounts its stdlib.
     for codec in pkgutil.iter_modules(encodings.__path__):

@@ -7,6 +7,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Arg, ArgAction, ArgGroup, Command};
 use serde_json::{Value as Json, json};
+use std::num::NonZeroUsize;
 use std::{
     collections::BTreeSet,
     io::{Read, Write},
@@ -54,6 +55,7 @@ impl std::fmt::Display for ToolExit {
 impl std::error::Error for ToolExit {}
 
 pub struct RuntimeState {
+    pub(crate) max_io_size: NonZeroUsize,
     pub(crate) packages: Option<std::sync::Arc<crate::package_fs::Packages>>,
     pub(crate) browser: crate::browser::Connection,
     pub(crate) wasi: WasiCtx,
@@ -99,6 +101,18 @@ pub struct LoadedTool {
     pub uses_http: bool,
     #[cfg(test)]
     pub(crate) compilation_cache: Option<wasmtime::Cache>,
+}
+
+fn max_io_size(value: Option<&str>) -> Result<NonZeroUsize> {
+    let kib = value
+        .unwrap_or("16384")
+        .parse::<usize>()
+        .context("SAT_MAX_IO_KIB must be an integer in KiB")?;
+    ensure!(
+        (1..=65536).contains(&kib),
+        "SAT_MAX_IO_KIB must be between 1 and 65536"
+    );
+    Ok(NonZeroUsize::new(kib * 1024).unwrap())
 }
 
 fn configure_stack(config: &mut Config, value: &str) -> Result<()> {
@@ -503,6 +517,17 @@ impl LoadedTool {
             );
         }
         let mut wasi = WasiCtxBuilder::new();
+        let size = std::env::var_os("SAT_MAX_IO_KIB");
+        let max_io_size = max_io_size(
+            size.as_deref()
+                .map(|value| {
+                    value
+                        .to_str()
+                        .context("SAT_MAX_IO_KIB must be an integer in KiB")
+                })
+                .transpose()?,
+        )?;
+        wasi.max_io_size(max_io_size);
         // This guest path grants no filesystem authority.
         wasi.env("HOME", "/home/sat");
         let tcp_endpoints = settings.tcp_endpoints.clone();
@@ -594,6 +619,7 @@ impl LoadedTool {
             RuntimeState {
                 browser: crate::browser::Connection::new(settings.cdp_endpoint.clone())?,
                 wasi: wasi.build(),
+                max_io_size,
                 packages: self.packages.clone(),
                 single_file_preopens,
                 guest_cwd,
@@ -787,6 +813,15 @@ fn component_value_to_json(v: &Val) -> Result<Json> {
 #[cfg(test)]
 mod imported_tool_tests {
     use super::*;
+
+    #[test]
+    fn bounded_io_limit_in_kib() {
+        assert_eq!(max_io_size(None).unwrap().get(), 16 * 1024 * 1024);
+        assert_eq!(max_io_size(Some("64")).unwrap().get(), 65536);
+        for value in ["0", "-1", "bad", "65537"] {
+            assert!(max_io_size(Some(value)).is_err());
+        }
+    }
 
     fn metadata(extra: &str) -> crate::metadata::ToolMetadata {
         crate::metadata::ToolMetadata::parse(&format!(

@@ -7,7 +7,7 @@ use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::OnceLock;
 use wasm_encoder::Encode;
 use wasmtime_wasi::p2::{
-    FsResult,
+    FsResult, InputStream, Pollable, StreamError,
     bindings::filesystem::types::{self, ErrorCode},
 };
 use zip::ZipArchive;
@@ -67,6 +67,28 @@ enum Node {
         size: usize,
         data: OnceLock<Option<Bytes>>,
     },
+}
+
+// The memory pipe in Wasmtime does not consult the filesystem I/O limit.
+pub(crate) struct PackageStream {
+    pub data: Bytes,
+    pub limit: std::num::NonZeroUsize,
+}
+
+#[wasmtime_wasi::async_trait]
+impl Pollable for PackageStream {
+    async fn ready(&mut self) {}
+}
+
+#[wasmtime_wasi::async_trait]
+impl InputStream for PackageStream {
+    fn read(&mut self, size: usize) -> Result<Bytes, StreamError> {
+        if self.data.is_empty() {
+            return Err(StreamError::Closed);
+        }
+        let count = size.min(self.limit.get()).min(self.data.len());
+        Ok(self.data.split_to(count))
+    }
 }
 
 pub(crate) struct Entries {
@@ -230,6 +252,17 @@ mod tests {
             writer.write_all(b"hello").unwrap();
         }
         writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn stream_respects_limit_until_eof() {
+        let mut stream = PackageStream {
+            data: Bytes::from_static(b"abcdefg"),
+            limit: std::num::NonZeroUsize::new(4).unwrap(),
+        };
+        assert_eq!(&stream.read(8).unwrap()[..], b"abcd");
+        assert_eq!(&stream.read(8).unwrap()[..], b"efg");
+        assert!(matches!(stream.read(8), Err(StreamError::Closed)));
     }
 
     #[test]

@@ -31,6 +31,21 @@ using the updated SAT binary. Previously generated components retain their
 original loader. Preserve custom sections when moving new components and use
 a SAT runtime with package mount support.
 
+SAT loads Python submodules and PEP 420 namespace portions directly from
+the mounted wheel tree. A namespace-only wheel needs neither an initializer
+nor an import hint. Entry points can import their targets after startup.
+The builder compiles wheel sources with filenames under `/sat-packages` so
+tracebacks and `__file__` use the same path. A path saved by module-level
+initialization may still use the equivalent `/1` prefix. Native modules
+and standard-library imports must be available in the component profile.
+
+For large reads the SAT host sets a 16 MiB per-operation WASI I/O limit.
+Set `SAT_MAX_IO_KIB` on the host to an integer from 1 to 65536 to adjust
+the limit. For example, `SAT_MAX_IO_KIB=64` restores the former 64 KiB cap.
+The setting affects Wasmtime filesystem and socket I/O and SAT's package file
+reads. Programs must still handle short reads. It changes no file or network
+permissions.
+
 The release includes native WASI extensions for `bz2`, `lzma`, `mmap` and
 `ssl`. To reproduce that build on Linux, first run the following from the
 repository root with CPython 3.14, Git, Make, Perl, a C compiler and WASI SDK

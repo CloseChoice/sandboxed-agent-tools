@@ -335,12 +335,24 @@ fn import_names(site: &Path) -> Result<Vec<String>> {
     names.extend(hints.intersection(&installed).cloned());
     Ok(names.into_iter().collect())
 }
-fn has_python_startup_hook(site: &Path) -> Result<bool> {
-    for entry in fs::read_dir(site)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name.to_string_lossy().ends_with(".pth") {
-            return Ok(true);
+// A PEP 420 wheel may contain only nested .py files and no top_level.txt.
+// Leave these imports lazy. Do not execute arbitrary namespace names as hooks.
+fn has_lazy_python(site: &Path) -> Result<bool> {
+    let mut pending = vec![site.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let ty = entry.file_type()?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if ty.is_dir() && valid_module(&name) {
+                pending.push(entry.path());
+            } else if ty.is_file()
+                && ((dir == site && name.ends_with(".pth"))
+                    || name.strip_suffix(".py").is_some_and(valid_module))
+            {
+                return Ok(true);
+            }
         }
     }
     Ok(false)
@@ -584,7 +596,7 @@ pub fn build(
         run(&mut install, "Python wheel installation")?;
         let modules = import_names(&site)?;
         ensure!(
-            !modules.is_empty() || has_python_startup_hook(&site)?,
+            !modules.is_empty() || has_lazy_python(&site)?,
             "downloaded wheels expose no importable modules or Python startup hooks"
         );
         fs::write(
@@ -631,6 +643,19 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn namespace_only_wheels_do_not_need_preload_hints() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let site = root.path();
+        fs::create_dir_all(site.join("demo/nested"))?;
+        fs::write(site.join("demo/nested/data.txt"), "")?;
+        assert!(!has_lazy_python(site)?);
+        fs::write(site.join("demo/nested/tool.py"), "")?;
+        assert!(import_names(site)?.is_empty());
+        assert!(has_lazy_python(site)?);
+        Ok(())
+    }
 
     #[test]
     fn only_preload_present_modules() -> Result<()> {

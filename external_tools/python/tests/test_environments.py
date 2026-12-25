@@ -7,7 +7,6 @@ import zipfile
 
 def fixture(folder):
     # This is a local synthetic wheel. No index or third-party code is used.
-    dist = "profile_check-1.0.dist-info/"
     files = {
         "profile_check/__init__.py": (
             "import sys, ssl, mmap, xml.etree.ElementTree\n"
@@ -15,18 +14,28 @@ def fixture(folder):
             "BUILD_PATH = __file__\n"
             "from . import late\n"
         ),
-        "profile_check/late.py": "VALUE = 42\n",
+        "profile_check/late.py": "VALUE = 42\ndef nested(): return lambda: 42\n",
         "profile_check/on_demand.py": "VALUE = 73\n",
         "profile_check/subdir/blob.bin": bytes(range(256)) * 300,
         "sat_namespace/nested/late.py": "VALUE = 51\n",
         "profile_check/data.txt": "embedded",
         "profile_check.pth": "import sys; sys._test_hook = sys.platform\n",
-        dist + "METADATA": "Metadata-Version: 2.1\nName: profile-check\nVersion: 1.0\n",
-        dist + "WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
     }
-    files[dist + "RECORD"] = "".join(name + ",,\n" for name in [*files, dist + "RECORD"])
     folder.mkdir()
-    with zipfile.ZipFile(folder / "profile_check-1.0-py3-none-any.whl", "w") as archive:
+    write_wheel(folder, "profile_check", files)
+    write_wheel(folder, "namespace_check", {
+        "sat_namespace/other/plugin.py": "def run(): return 123\n",
+        "namespace_check-1.0.dist-info/entry_points.txt":
+            "[sat.test]\nprobe = sat_namespace.other.plugin:run\n",
+    })
+
+
+def write_wheel(folder, project, files):
+    dist = f"{project}-1.0.dist-info/"
+    files[dist + "METADATA"] = f"Metadata-Version: 2.1\nName: {project}\nVersion: 1.0\n"
+    files[dist + "WHEEL"] = "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+    files[dist + "RECORD"] = "".join(name + ",,\n" for name in [*files, dist + "RECORD"])
+    with zipfile.ZipFile(folder / f"{project}-1.0-py3-none-any.whl", "w") as archive:
         for name, data in files.items():
             archive.writestr(name, data)
 
@@ -36,6 +45,9 @@ import bz2, lzma, mmap, ssl, sys, os, xml.etree.ElementTree as ET
 assert sys.platform == "wasi"
 assert os.getenv("HOME") == "/home/sat"
 assert ssl.OPENSSL_VERSION
+from email.policy import HTTP
+from zoneinfo import ZoneInfo
+assert HTTP.linesep == chr(13) + chr(10)
 assert ET.fromstring("<sat/>").tag == "sat"
 for codec in (bz2, lzma):
     assert codec.decompress(codec.compress(b"test")) == b"test"
@@ -47,13 +59,25 @@ def install(invoke, project):
     invoke("base", "-c", PROFILE + "assert not hasattr(sys, '_test_hook')\n")
     folder = project / "wheels"
     fixture(folder)
-    args = ["python-venv", "install", "profile-check==1.0", "--name", "python",
+    invoke("python-venv", "install", "namespace-check==1.0", "--name", "plugins",
+           "--wheels-dir", folder)
+    invoke("plugins", "-c", """
+import sys
+from importlib.metadata import entry_points
+probe, = entry_points(group="sat.test")
+assert "sat_namespace.other.plugin" not in sys.modules
+assert probe.load()() == 123
+""")
+    args = ["python-venv", "install", "profile-check==1.0", "namespace-check==1.0", "--name", "python",
             "--wheels-dir", folder]
     invoke(*args)
     assert "ok" in invoke("python", "-c", PROFILE + """
 import profile_check, importlib.resources, importlib.metadata, pkgutil
 from pathlib import Path
 assert profile_check.late.VALUE == 42
+assert profile_check.late.nested().__code__.co_filename == profile_check.late.__file__
+from sat_namespace.other import plugin
+assert plugin.run() == 123
 assert sys._test_hook == 'wasi'
 assert importlib.resources.files(profile_check).joinpath("data.txt").read_text() == "embedded"
 root = Path("/sat-packages/profile_check")
@@ -72,6 +96,8 @@ assert sorted(p.name for p in root.iterdir()) == [
     "__init__.py", "data.txt", "late.py", "on_demand.py", "subdir"]
 blob = root / "subdir/blob.bin"
 assert blob.is_file() and blob.stat().st_size == 76800
+with open(blob, "rb", buffering=0) as raw:
+    assert len(raw.read(76800)) == 76800
 with open(blob, "rb") as stream:
     stream.seek(65535)
     assert stream.read(3) == bytes([255, 0, 1])
@@ -92,6 +118,12 @@ for action in (
 assert blob.read_bytes() == bytes(range(256)) * 300
 print("ok")
 """)
+    big = project / "large"
+    big.write_bytes(bytes(range(256)) * 1024)
+    invoke("python", "-c", """
+with open("/large", "rb", buffering=0) as raw:
+    assert len(raw.read(262144)) == 262144
+""", "--", "--read", f"{big}::/large")
     for mount in ["/sat-packages", "/1/profile_check"]:
         invoke("python", "-c", "pass", "--", "--write", f"{folder}::{mount}",
                expect_error="overlaps the read-only package mount")
@@ -104,7 +136,7 @@ Path("/11/out").write_text("ok")
     (folder / "out").unlink()
     cache = project / "registry/.cache/python-venv"
     before = {p.name: p.stat().st_mtime_ns for p in cache.glob("*.wasm")}
-    assert len(before) == 2, before
+    assert len(before) == 3, before
     invoke(*args, "--replace")
     assert before == {p.name: p.stat().st_mtime_ns for p in cache.glob("*.wasm")}
 
