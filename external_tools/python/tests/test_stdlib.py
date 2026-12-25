@@ -34,6 +34,24 @@ def check(sat, require_native=False):
         invoke("python", ok=False)
         invoke("python", "script.py", "-c", "pass", ok=False)
         assert run("print(1 + 2)").strip() == "3"
+        home = project / "scratch"
+        home.mkdir()
+        run("""
+from pathlib import Path
+assert Path.home() == Path("/home/sat") == Path("~").expanduser()
+nested = Path.home() / "a" / "b"
+try:
+    (nested / "missing").read_bytes()
+except FileNotFoundError:
+    pass
+else:
+    raise AssertionError("missing parent should raise FileNotFoundError")
+nested.mkdir(parents=True)
+assert nested.is_dir()
+""", "--write", f"{home}::/home/sat")
+        assert (home / "a" / "b").is_dir()
+        message = run("import os, sys; print('first'); print('last', file=sys.stderr); os.abort()", ok=False)
+        assert "first\nlast\n" in message and "wasm" in message, message
         (project / "sat_module_probe.py").write_text(
             "import json, sys\nprint(json.dumps(sys.argv[1:]))\n"
         )

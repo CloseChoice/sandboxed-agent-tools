@@ -6,14 +6,18 @@ pub mod browser;
 pub mod cli;
 
 pub mod config;
+pub mod dashboard;
+pub mod history;
 
 mod files;
 
 mod grants;
+mod package_fs;
 
 mod http;
 
 pub mod metadata;
+pub mod python_venv;
 
 pub mod registry;
 

@@ -1,0 +1,301 @@
+//! Component-owned, read-only package tree. No entry name is ever a host path.
+use anyhow::{Result, ensure};
+use bytes::Bytes;
+use std::collections::BTreeMap;
+use std::io::{Cursor, Read};
+use std::ops::Bound::{Excluded, Unbounded};
+use std::sync::OnceLock;
+use wasm_encoder::Encode;
+use wasmtime_wasi::p2::{
+    FsResult,
+    bindings::filesystem::types::{self, ErrorCode},
+};
+use zip::ZipArchive;
+
+const SECTION: &str = "sat.packages.v1";
+// componentize-py 0.25 stages site-packages at /1. Imports can cache
+// absolute paths (including inside native code) before the snapshot.
+pub(crate) const ROOTS: [&str; 2] = ["/sat-packages", "/1"];
+const MIB: usize = 1024 * 1024;
+const MAX_ARCHIVE: usize = 512 * MIB;
+
+pub(crate) fn contains(path: &str) -> bool {
+    ROOTS.iter().any(|root| {
+        path.strip_prefix(root)
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+    })
+}
+
+pub(crate) fn append(component: &mut Vec<u8>, archive: &[u8]) -> Result<()> {
+    ensure!(archive.len() <= MAX_ARCHIVE, "package archive too large");
+    component.push(0); // custom section
+    wasm_encoder::CustomSection {
+        name: SECTION.into(),
+        data: archive.into(),
+    }
+    .encode(component);
+    Ok(())
+}
+
+// The component has already passed Wasmtime validation. Skip nested components
+// and core modules by length; their private sections do not define our mounts.
+pub(crate) fn load(component: &[u8]) -> Result<Option<Packages>> {
+    let mut reader = wasmparser::BinaryReader::new(&component[8..], 8);
+    let mut archive = None;
+    while !reader.eof() {
+        let id = reader.read_u8()?;
+        let mut section = reader.read_reader()?;
+        if id == 0 && section.read_string()? == SECTION {
+            ensure!(archive.is_none(), "multiple package archives");
+            archive = Some(
+                &component[section.original_position() as usize..section.range().end as usize],
+            );
+        }
+    }
+    archive.map(Packages::new).transpose()
+}
+
+pub(crate) struct Packages {
+    archive: ZipArchive<Cursor<Bytes>>,
+    nodes: Vec<Node>,
+}
+
+enum Node {
+    Directory(BTreeMap<String, usize>),
+    File {
+        index: usize,
+        size: usize,
+        data: OnceLock<Option<Bytes>>,
+    },
+}
+
+pub(crate) struct Entries {
+    id: usize,
+    last: Option<String>,
+}
+
+impl Packages {
+    fn new(raw: &[u8]) -> Result<Self> {
+        ensure!(raw.len() <= MAX_ARCHIVE, "package archive too large");
+        let mut archive = ZipArchive::new(Cursor::new(Bytes::copy_from_slice(raw)))?;
+        ensure!(
+            archive.len() <= 65536
+                && !archive.has_duplicate_names()
+                && !archive.has_overlapping_files()?,
+            "invalid package archive"
+        );
+        let mut nodes = vec![Node::Directory(BTreeMap::new())];
+        let mut expanded = 0;
+        let mut names = 0;
+        for index in 0..archive.len() {
+            let file = archive.by_index(index)?;
+            let path = std::str::from_utf8(file.name_raw())?;
+            names += path.len();
+            ensure!(
+                names <= 16 * MIB
+                    && path.len() <= 4096
+                    && !path.contains(['\\', ':', '\0'])
+                    && path.split('/').count() <= 128
+                    && matches!(
+                        file.unix_mode().unwrap_or_default() & 0o170000,
+                        0 | 0o100000
+                    ),
+                "invalid package file"
+            );
+            ensure!(file.size() <= (256 * MIB) as u64, "package file too large");
+            let size = file.size() as usize;
+            expanded += size;
+            ensure!(
+                expanded <= MAX_ARCHIVE,
+                "expanded package archive too large"
+            );
+            let mut parent = 0;
+            let mut parts = path.split('/').peekable();
+            while let Some(part) = parts.next() {
+                ensure!(!matches!(part, "" | "." | ".."), "invalid package path");
+                let next = nodes.len();
+                let Node::Directory(children) = &mut nodes[parent] else {
+                    anyhow::bail!("package file used as directory");
+                };
+                if let Some(&id) = children.get(part) {
+                    ensure!(parts.peek().is_some(), "duplicate package path");
+                    parent = id;
+                } else {
+                    ensure!(next < 131072, "too many package paths");
+                    children.insert(part.to_owned(), next);
+                    nodes.push(if parts.peek().is_some() {
+                        Node::Directory(BTreeMap::new())
+                    } else {
+                        Node::File {
+                            index,
+                            size,
+                            data: OnceLock::new(),
+                        }
+                    });
+                    parent = next;
+                }
+            }
+        }
+        Ok(Self { archive, nodes })
+    }
+
+    fn children(&self, id: usize) -> FsResult<&BTreeMap<String, usize>> {
+        match &self.nodes[id] {
+            Node::Directory(children) => Ok(children),
+            _ => Err(ErrorCode::NotDirectory.into()),
+        }
+    }
+
+    pub(crate) fn lookup(&self, path: &str) -> FsResult<usize> {
+        let mut id = 0;
+        if path != "." {
+            for part in path.split('/') {
+                id = *self.children(id)?.get(part).ok_or(ErrorCode::NoEntry)?;
+            }
+        }
+        Ok(id)
+    }
+
+    pub(crate) fn stat(&self, id: usize) -> types::DescriptorStat {
+        let (type_, size) = match &self.nodes[id] {
+            Node::Directory(_) => (types::DescriptorType::Directory, 0),
+            Node::File { size, .. } => (types::DescriptorType::RegularFile, *size as u64),
+        };
+        types::DescriptorStat {
+            type_,
+            size,
+            link_count: 1,
+            data_access_timestamp: None,
+            data_modification_timestamp: None,
+            status_change_timestamp: None,
+        }
+    }
+
+    pub(crate) fn hash(id: usize) -> types::MetadataHashValue {
+        types::MetadataHashValue {
+            lower: id as u64 + 1,
+            upper: u64::MAX,
+        }
+    }
+
+    pub(crate) fn entries(&self, id: usize) -> FsResult<Entries> {
+        self.children(id)?;
+        Ok(Entries { id, last: None })
+    }
+
+    pub(crate) fn next(&self, entries: &mut Entries) -> FsResult<Option<types::DirectoryEntry>> {
+        let children = self.children(entries.id)?;
+        let start = entries.last.as_ref().map_or(Unbounded, Excluded);
+        let Some((name, &id)) = children.range::<String, _>((start, Unbounded)).next() else {
+            return Ok(None);
+        };
+        entries.last = Some(name.clone());
+        Ok(Some(types::DirectoryEntry {
+            name: name.clone(),
+            type_: self.stat(id).type_,
+        }))
+    }
+
+    pub(crate) fn read_from(&self, id: usize, offset: u64) -> FsResult<Bytes> {
+        let Node::File { index, size, data } = &self.nodes[id] else {
+            return Err(ErrorCode::IsDirectory.into());
+        };
+        let bytes = data
+            .get_or_init(|| {
+                // Clones share both the compressed bytes and the central directory.
+                let mut archive = self.archive.clone();
+                let file = archive.by_index(*index).ok()?;
+                let mut buffer = Vec::with_capacity(*size);
+                file.take(*size as u64 + 1).read_to_end(&mut buffer).ok()?;
+                (buffer.len() == *size).then(|| Bytes::from(buffer))
+            })
+            .as_ref()
+            .ok_or(ErrorCode::Io)?;
+        Ok(bytes.slice(offset.min(*size as u64) as usize..))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    fn zip(paths: &[&str]) -> Vec<u8> {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        for path in paths {
+            writer
+                .start_file(*path, SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"hello").unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn mount_boundaries() {
+        for path in ["/sat-packages", "/1", "/sat-packages/x", "/1/x"] {
+            assert!(contains(path));
+        }
+        for path in ["/sat-packages-new", "/11", "/x/1", "/"] {
+            assert!(!contains(path));
+        }
+    }
+
+    #[test]
+    fn custom_section_is_optional_and_unique() -> Result<()> {
+        let mut component = wat::parse_str("(component)")?;
+        assert!(load(&component)?.is_none());
+        let data = zip(&["demo/data"]);
+        append(&mut component, &data)?;
+        let fs = load(&component)?.unwrap();
+        assert_eq!(fs.stat(fs.lookup("demo/data")?).size, 5);
+        append(&mut component, &data)?;
+        assert!(load(&component).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_ambiguous_names_and_file_directory_collisions() {
+        for path in [
+            "../secret",
+            "/host",
+            "a//b",
+            "a/./b",
+            "a/../b",
+            r"a\b",
+            "C:/data",
+        ] {
+            assert!(Packages::new(&zip(&[path])).is_err(), "{path}");
+        }
+        for paths in [["a", "a/b"], ["a/b", "a"]] {
+            assert!(Packages::new(&zip(&paths)).is_err());
+        }
+    }
+
+    #[test]
+    fn directory_streams_are_independent_and_reads_share_bytes() -> Result<()> {
+        let fs = Packages::new(&zip(&["demo/z", "demo/a"]))?;
+        let dir = fs.lookup("demo")?;
+        let mut first = fs.entries(dir)?;
+        let mut second = fs.entries(dir)?;
+        assert_eq!(fs.next(&mut first)?.unwrap().name, "a");
+        assert_eq!(fs.next(&mut first)?.unwrap().name, "z");
+        assert!(fs.next(&mut first)?.is_none());
+        assert_eq!(fs.next(&mut second)?.unwrap().name, "a");
+        assert!(fs.read_from(dir, 0).is_err());
+        assert!(fs.lookup("demo/missing").is_err());
+        let id = fs.lookup("demo/a")?;
+        assert!(fs.entries(id).is_err());
+        let Node::File { data, .. } = &fs.nodes[id] else {
+            panic!()
+        };
+        assert!(data.get().is_none());
+        let full = fs.read_from(id, 0)?;
+        let tail = fs.read_from(id, 2)?;
+        assert_eq!(&tail[..], b"llo");
+        assert_eq!(full[2..].as_ptr(), tail.as_ptr());
+        assert!(fs.read_from(id, u64::MAX)?.is_empty());
+        Ok(())
+    }
+}

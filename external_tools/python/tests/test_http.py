@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LOGGER = Path.home() / ".codex/skills/sat/scripts/run_sat.py"
 
 
-def check(sat):
+def check(sat, install=None):
     hits = Counter()
 
     class Handler(BaseHTTPRequestHandler):
@@ -69,13 +69,20 @@ def check(sat):
             env = dict(os.environ, SAT_HOME=str(project / "registry"), SAT_BINARY=str(sat))
             prefix = [sys.executable, str(LOGGER), "--"] if LOGGER.exists() else [str(sat)]
 
-            def invoke(*args, data=b""):
+            def invoke(*args, data=b"", expect_error=None):
                 result = subprocess.run([*prefix, *map(str, args)], cwd=project, env=env,
                                         input=data, capture_output=True, timeout=240)
+                if expect_error is not None:
+                    assert result.returncode != 0 and expect_error in result.stderr.decode(), (
+                        args, result.stdout, result.stderr)
+                    return
                 assert result.returncode == 0, (args, result.stdout, result.stderr)
                 return result.stdout.decode()
 
-            invoke("register", ROOT / "dist/python.tar", data=b"[]\n" * 5 + b"unset\n")
+            if install is None:
+                invoke("register", ROOT / "dist/python.tar", data=b"[]\n" * 5 + b"unset\n")
+            else:
+                install(invoke, project)
             base = f"http://127.0.0.1:{server.server_port}"
             prelude = "import urllib.request, urllib.error, json\n"
 

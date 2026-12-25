@@ -1,0 +1,10 @@
+{
+  "componentize_py": "0.25.0",
+  "native": [
+    "ssl.py",
+    "_ssl.cpython-314-wasm32-wasi.so",
+    "_bz2.cpython-314-wasm32-wasi.so",
+    "_lzma.cpython-314-wasm32-wasi.so",
+    "mmap.cpython-314-wasm32-wasi.so"
+  ]
+}

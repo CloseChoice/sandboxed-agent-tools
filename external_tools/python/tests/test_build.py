@@ -17,6 +17,32 @@ spec.loader.exec_module(build)
 
 
 class BuildCacheTests(unittest.TestCase):
+    def test_package_imports_are_only_staged_for_the_guest(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            tmp = Path(temporary)
+            site, base, extra = tmp / "site", tmp / "base", tmp / "extra"
+            for folder in (site, base, extra):
+                folder.mkdir()
+            with patch.object(build, "TARGET", tmp / "target"):
+                cmd = build.stage_component(base, "componentize-py", "out")
+                other = build.stage_component(extra, "componentize-py", "out",
+                                              site=site, modules=["sat_uninstalled_probe"])
+                self.assertEqual(cmd, other)
+                self.assertTrue((extra / "app.py").read_text().startswith((base / "app.py").read_text()))
+                self.assertIn("sat_uninstalled_probe", (extra / "app.py").read_text())
+                self.assertNotIn("sat_uninstalled_probe", (base / "app.py").read_text())
+                self.assertEqual((base / "sat_http.py").read_bytes(), (extra / "sat_http.py").read_bytes())
+                with self.assertRaises(ValueError):
+                    build.stage_component(extra, "componentize-py", "out", site=site, modules=["../bad"])
+
+    def test_partial_native_profile_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            (target / "native").mkdir()
+            (target / "native/ssl.py").touch()
+            with patch.object(build, "TARGET", target), self.assertRaises(ValueError):
+                build.native_files()
+
     def test_cache_requires_matching_sources_builder_and_digest(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

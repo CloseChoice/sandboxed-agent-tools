@@ -18,11 +18,24 @@ pub struct Configuration {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolSettings {
+    /// Identity of the installed component and manifest at permission review.
+    #[serde(
+        default,
+        rename = "approved-tool-sha256",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub approved_tool_sha256: Option<String>,
     /// Per-invocation read patterns and original roots for grant-relative exclusions.
     #[serde(skip)]
     pub read_globs: Vec<String>,
     #[serde(skip)]
     pub replaced_grants: Vec<String>,
+    /// Exact outbound TCP endpoints granted for this invocation.
+    #[serde(skip)]
+    pub tcp_endpoints: Vec<std::net::SocketAddr>,
+    /// Exact loopback TCP listeners for this invocation only.
+    #[serde(skip)]
+    pub tcp_listeners: Vec<std::net::SocketAddr>,
     /// Explicit authority over a debugging endpoint, independent of HTTP grants.
     #[serde(
         default,
@@ -66,8 +79,11 @@ impl Default for HttpPermissions {
 impl Default for ToolSettings {
     fn default() -> Self {
         Self {
+            approved_tool_sha256: None,
             read_globs: vec![],
             replaced_grants: vec![],
+            tcp_endpoints: vec![],
+            tcp_listeners: vec![],
             cdp_endpoint: None,
             alias: None,
             file_permissions: Default::default(),

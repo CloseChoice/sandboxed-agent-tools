@@ -3,6 +3,7 @@
 //! synthetic mount point: only opening/statting `.` is allowed, and yields an
 //! already-open file. Its parent directory is never handed to the guest.
 
+use crate::package_fs::{self, Entries, Packages};
 use crate::{access::Access, runtime::RuntimeState};
 use anyhow::{Context, Result, ensure};
 use std::path::Path;
@@ -61,6 +62,7 @@ fn normalize_guest_path(path: &str) -> Result<String> {
 pub(crate) enum Mount {
     File(File),
     WorkingDirectory,
+    Package(usize),
 }
 
 fn directory_stat() -> types::DescriptorStat {
@@ -109,13 +111,26 @@ impl RuntimeState {
         )
     }
 
+    fn package_id(&self, fd: &Resource<types::Descriptor>) -> Option<usize> {
+        match self.table.get(&Resource::<Mount>::new_borrow(fd.rep())) {
+            Ok(Mount::Package(id)) => Some(*id),
+            _ => None,
+        }
+    }
+
+    fn package_fs(&self) -> FsResult<&Packages> {
+        self.packages
+            .as_deref()
+            .ok_or_else(|| ErrorCode::NotPermitted.into())
+    }
+
     fn mounted_file(&self, fd: &Resource<types::Descriptor>) -> Option<File> {
         self.table
             .get(&Resource::<Mount>::new_borrow(fd.rep()))
             .ok()
             .and_then(|s| match s {
                 Mount::File(f) => Some(f.clone()),
-                Mount::WorkingDirectory => None,
+                Mount::WorkingDirectory | Mount::Package(_) => None,
             })
     }
 
@@ -147,6 +162,12 @@ impl preopens::Host for RuntimeState {
         if let Some(path) = &self.guest_cwd {
             let r = self.table.push(Mount::WorkingDirectory)?;
             dirs.push((Resource::new_own(r.rep()), path.clone()));
+        }
+        if self.packages.is_some() {
+            for root in package_fs::ROOTS {
+                let r = self.table.push(Mount::Package(0))?;
+                dirs.push((Resource::new_own(r.rep()), root.into()));
+            }
         }
         self.granted_descriptors.clear();
         for (fd, path) in &dirs {
@@ -183,6 +204,9 @@ impl HostDescriptor for RuntimeState {
         len: types::Filesize,
         advice: types::Advice,
     ) -> FsResult<()> {
+        if self.package_id(&fd).is_some() {
+            return Ok(());
+        }
         self.require_native_descriptor(&fd)?;
         HostDescriptor::advise(&mut self.wasi_filesystem_view(), fd, offset, len, advice).await
     }
@@ -207,6 +231,9 @@ impl HostDescriptor for RuntimeState {
         &mut self,
         fd: Resource<types::Descriptor>,
     ) -> FsResult<types::DescriptorType> {
+        if let Some(id) = self.package_id(&fd) {
+            return Ok(self.package_fs()?.stat(id).type_);
+        }
         if self.is_virtual_mount(&fd) {
             return Ok(types::DescriptorType::Directory);
         }
@@ -241,6 +268,11 @@ impl HostDescriptor for RuntimeState {
         len: types::Filesize,
         offset: types::Filesize,
     ) -> FsResult<(Vec<u8>, bool)> {
+        if let Some(id) = self.package_id(&fd) {
+            let data = self.package_fs()?.read_from(id, offset)?;
+            let n = data.len().min(len.min(65536) as usize);
+            return Ok((data[..n].to_vec(), n == data.len()));
+        }
         self.authorize_descriptor(&fd, false)?;
         self.require_native_descriptor(&fd)?;
         HostDescriptor::read(&mut self.wasi_filesystem_view(), fd, len, offset).await
@@ -261,6 +293,10 @@ impl HostDescriptor for RuntimeState {
         &mut self,
         fd: Resource<types::Descriptor>,
     ) -> FsResult<Resource<types::DirectoryEntryStream>> {
+        if let Some(id) = self.package_id(&fd) {
+            let entries = self.package_fs()?.entries(id)?;
+            return Ok(Resource::new_own(self.table.push(entries)?.rep()));
+        }
         self.require_native_descriptor(&fd)?;
         self.authorize_descriptor(&fd, false)?;
         let path = self
@@ -296,6 +332,9 @@ impl HostDescriptor for RuntimeState {
     }
 
     async fn stat(&mut self, fd: Resource<types::Descriptor>) -> FsResult<types::DescriptorStat> {
+        if let Some(id) = self.package_id(&fd) {
+            return Ok(self.package_fs()?.stat(id));
+        }
         if self.is_virtual_mount(&fd) {
             return Ok(directory_stat());
         }
@@ -513,6 +552,12 @@ impl HostDescriptor for RuntimeState {
         fd: Resource<types::Descriptor>,
         offset: types::Filesize,
     ) -> FsResult<Resource<DynInputStream>> {
+        if let Some(id) = self.package_id(&fd) {
+            let data = self.package_fs()?.read_from(id, offset)?;
+            let stream: DynInputStream =
+                Box::new(wasmtime_wasi::p2::pipe::MemoryInputPipe::new(data));
+            return Ok(self.table.push(stream)?);
+        }
         self.authorize_descriptor(&fd, false)?;
         self.require_native_descriptor(&fd)?;
         HostDescriptor::read_via_stream(&mut self.wasi_filesystem_view(), fd, offset)
@@ -542,6 +587,9 @@ impl HostDescriptor for RuntimeState {
         a: Resource<types::Descriptor>,
         b: Resource<types::Descriptor>,
     ) -> wasmtime::Result<bool> {
+        if let Some(id) = self.package_id(&a) {
+            return Ok(self.package_id(&b) == Some(id));
+        }
         if self.is_virtual_mount(&a) || self.is_virtual_mount(&b) {
             return Ok(a.rep() == b.rep());
         }
@@ -554,6 +602,9 @@ impl HostDescriptor for RuntimeState {
         &mut self,
         fd: Resource<types::Descriptor>,
     ) -> FsResult<types::MetadataHashValue> {
+        if let Some(id) = self.package_id(&fd) {
+            return Ok(Packages::hash(id));
+        }
         if self.is_virtual_mount(&fd) {
             return Ok(types::MetadataHashValue {
                 lower: fd.rep() as u64,
@@ -591,6 +642,16 @@ impl HostDirectoryEntryStream for RuntimeState {
         &mut self,
         stream: Resource<types::DirectoryEntryStream>,
     ) -> FsResult<Option<types::DirectoryEntry>> {
+        if let Ok(entries) = self
+            .table
+            .get_mut(&Resource::<Entries>::new_borrow(stream.rep()))
+        {
+            return self
+                .packages
+                .as_deref()
+                .ok_or(ErrorCode::NotPermitted)?
+                .next(entries);
+        }
         let base = self
             .directory_stream_paths
             .get(&stream.rep())
@@ -615,6 +676,15 @@ impl HostDirectoryEntryStream for RuntimeState {
     }
 
     fn drop(&mut self, stream: Resource<types::DirectoryEntryStream>) -> wasmtime::Result<()> {
+        if self
+            .table
+            .get(&Resource::<Entries>::new_borrow(stream.rep()))
+            .is_ok()
+        {
+            self.table
+                .delete(Resource::<Entries>::new_own(stream.rep()))?;
+            return Ok(());
+        }
         self.directory_stream_paths.remove(&stream.rep());
         HostDirectoryEntryStream::drop(&mut self.wasi_filesystem_view(), stream)
     }
@@ -629,6 +699,18 @@ impl RuntimeState {
         oflags: types::OpenFlags,
         flags: types::DescriptorFlags,
     ) -> FsResult<Resource<types::Descriptor>> {
+        if self.package_id(&fd).is_some() {
+            let fs = self.package_fs()?;
+            let id = fs.lookup(&path)?;
+            if oflags.contains(types::OpenFlags::DIRECTORY)
+                && fs.stat(id).type_ != types::DescriptorType::Directory
+            {
+                return Err(ErrorCode::NotDirectory.into());
+            }
+            return Ok(Resource::new_own(
+                self.table.push(Mount::Package(id))?.rep(),
+            ));
+        }
         if self.is_working_directory_mount(&fd) {
             Self::require_mount_self_path(&path)?;
             if oflags.intersects(types::OpenFlags::CREATE | types::OpenFlags::TRUNCATE)
@@ -690,6 +772,11 @@ impl RuntimeState {
         path_flags: types::PathFlags,
         path: String,
     ) -> FsResult<types::DescriptorStat> {
+        if self.package_id(&fd).is_some() {
+            let fs = self.package_fs()?;
+            let id = fs.lookup(&path)?;
+            return Ok(fs.stat(id));
+        }
         if self.is_working_directory_mount(&fd) {
             Self::require_mount_self_path(&path)?;
             return Ok(directory_stat());
@@ -715,6 +802,11 @@ impl RuntimeState {
         path_flags: types::PathFlags,
         path: String,
     ) -> FsResult<types::MetadataHashValue> {
+        if self.package_id(&fd).is_some() {
+            let fs = self.package_fs()?;
+            let id = fs.lookup(&path)?;
+            return Ok(Packages::hash(id));
+        }
         if self.is_working_directory_mount(&fd) {
             Self::require_mount_self_path(&path)?;
             return Ok(types::MetadataHashValue {
@@ -793,6 +885,11 @@ impl RuntimeState {
         fd: Resource<types::Descriptor>,
         path: String,
     ) -> FsResult<String> {
+        if self.package_id(&fd).is_some() {
+            let fs = self.package_fs()?;
+            let _ = fs.lookup(&path)?;
+            return Err(ErrorCode::Invalid.into());
+        }
         self.require_native_descriptor(&fd)?;
         HostDescriptor::readlink_at(&mut self.wasi_filesystem_view(), fd, path).await
     }
@@ -861,6 +958,13 @@ struct ResolvedGuestPath {
 
 impl RuntimeState {
     fn authorize_guest_path(&self, guest_path: &str, write: bool) -> FsResult<()> {
+        if self.packages.is_some() && package_fs::contains(guest_path) {
+            return if write {
+                Err(ErrorCode::ReadOnly.into())
+            } else {
+                Ok(())
+            };
+        }
         // The synthetic cwd has directory metadata, but confers no access to children.
         if !write && self.guest_cwd.as_deref() == Some(guest_path) {
             return Ok(());
@@ -892,11 +996,23 @@ impl RuntimeState {
             .descriptor_paths
             .get(&fd.rep())
             .ok_or(ErrorCode::NotPermitted)?;
-        if path.starts_with('/') || path.contains('\\') {
+        if path.starts_with('/') {
             return Err(ErrorCode::NotPermitted.into());
+        }
+        // Backslashes are invalid in portable guest paths. Never pass them to the host.
+        if path.contains('\\') {
+            return Err(ErrorCode::Invalid.into());
         }
         let guest_path =
             normalize_guest_path(&format!("{base}/{path}")).map_err(|_| ErrorCode::NotPermitted)?;
+        if let Some(id) = self.package_id(fd) {
+            if !package_fs::contains(&guest_path) {
+                return Err(ErrorCode::NotPermitted.into());
+            }
+            if self.package_fs()?.stat(id).type_ != types::DescriptorType::Directory {
+                return Err(ErrorCode::NotDirectory.into());
+            }
+        }
         self.authorize_guest_path(&guest_path, write)
     }
 
@@ -909,8 +1025,12 @@ impl RuntimeState {
             .descriptor_paths
             .get(&fd.rep())
             .ok_or(ErrorCode::NotPermitted)?;
-        if path.starts_with('/') || path.contains('\\') {
+        if path.starts_with('/') {
             return Err(ErrorCode::NotPermitted.into());
+        }
+        // Backslashes are invalid in portable guest paths. Never pass them to the host.
+        if path.contains('\\') {
+            return Err(ErrorCode::Invalid.into());
         }
         let guest_path =
             normalize_guest_path(&format!("{base}/{path}")).map_err(|_| ErrorCode::NotPermitted)?;
@@ -962,7 +1082,15 @@ impl RuntimeState {
                     &descriptor,
                     &resolved_path.relative_path,
                 )
-                .map_err(|_| ErrorCode::NotPermitted)?;
+                .map_err(|error| {
+                    // The grant has already been checked. Preserve a missing parent
+                    // so recursive creators can retry without weakening no-follow.
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        ErrorCode::NoEntry
+                    } else {
+                        ErrorCode::NotPermitted
+                    }
+                })?;
                 let descriptor = types::Descriptor::Dir(wasmtime_wasi::filesystem::Dir::new(
                     parent.into_std_file(),
                     d.perms,
@@ -993,7 +1121,7 @@ impl GrantedDescriptor {
             Self::Native(types::Descriptor::File(f)) | Self::Virtual(Mount::File(f)) => {
                 f.perms == FsPerms::ReadWrite
             }
-            Self::Virtual(Mount::WorkingDirectory) => false,
+            Self::Virtual(Mount::WorkingDirectory | Mount::Package(_)) => false,
         }
     }
 }

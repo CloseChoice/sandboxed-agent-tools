@@ -26,6 +26,9 @@ import itertools
 import json
 import math
 import os
+
+os.environ["HOME"] = "/home/sat"
+
 import pathlib
 import pickle
 import pickletools
@@ -103,11 +106,37 @@ _ENTRYPOINTS = {name: _entrypoint(name) for name in (
 )}
 
 
+class _CapturedOutput(io.StringIO):
+    """Keep normal result semantics and mirror a bounded prefix for native traps."""
+
+    _remaining = 8 * 1024 * 1024
+
+    def write(self, text):
+        count = super().write(text)
+        if count and self._remaining:
+            data = text[:self._remaining].encode("utf-8", "replace")
+            chunk = data[:self._remaining]
+            self._remaining -= len(chunk)
+            if not self._remaining:
+                chunk += b"\n[SAT trap output limit reached]\n"
+            try:
+                view = memoryview(chunk)
+                while view:
+                    sent = os.write(1, view)
+                    if not sent:
+                        break
+                    view = view[sent:]
+            except OSError:
+                # A closed diagnostic pipe must not change Python's return value.
+                self._remaining = 0
+        return count
+
+
 class WitWorld(wit_world.WitWorld):
     def run(
         self, code: str | None, script: str | None, module: list[str] | None
     ) -> str:
-        output = io.StringIO()
+        output = _CapturedOutput()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
             try:
                 if sum(value is not None for value in (code, script, module)) != 1:

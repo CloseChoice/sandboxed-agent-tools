@@ -10,13 +10,39 @@ use serde_json::{Value as Json, json};
 use std::{
     collections::BTreeSet,
     io::{Read, Write},
+    net::SocketAddr,
     path::Path,
 };
 use wasmtime::component::{Component, Linker, ResourceTable, Type, Val, types::ComponentItem};
 use wasmtime::{Config, Engine, Store};
 use wasmtime_wasi::p2::pipe::{MemoryInputPipe, MemoryOutputPipe};
+use wasmtime_wasi::sockets::SocketAddrUse;
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
+
+fn tcp_allowed(
+    destinations: &[SocketAddr],
+    listeners: &[SocketAddr],
+    address: SocketAddr,
+    usage: SocketAddrUse,
+) -> bool {
+    let listener =
+        || address.ip().is_loopback() && address.port() != 0 && listeners.contains(&address);
+    match usage {
+        SocketAddrUse::TcpConnect => destinations.contains(&address),
+        // Wasmtime also checks the wildcard ephemeral bind before an outbound connect.
+        SocketAddrUse::TcpBind => {
+            listener()
+                || (!destinations.is_empty()
+                    && address.ip().is_unspecified()
+                    && address.port() == 0)
+        }
+        SocketAddrUse::TcpListen => listener(),
+        // Wasmtime passes the remote peer here. The local endpoint was checked at listen.
+        SocketAddrUse::TcpAccept => !listeners.is_empty() && address.ip().is_loopback(),
+        _ => false,
+    }
+}
 
 #[derive(Debug)]
 pub struct ToolExit(pub i32);
@@ -28,6 +54,7 @@ impl std::fmt::Display for ToolExit {
 impl std::error::Error for ToolExit {}
 
 pub struct RuntimeState {
+    pub(crate) packages: Option<std::sync::Arc<crate::package_fs::Packages>>,
     pub(crate) browser: crate::browser::Connection,
     pub(crate) wasi: WasiCtx,
     http: WasiHttpCtx,
@@ -62,6 +89,7 @@ impl WasiHttpView for RuntimeState {
 }
 
 pub struct LoadedTool {
+    pub(crate) packages: Option<std::sync::Arc<crate::package_fs::Packages>>,
     pub metadata: crate::metadata::ToolMetadata,
     engine: Engine,
     component: Component,
@@ -71,6 +99,22 @@ pub struct LoadedTool {
     pub uses_http: bool,
     #[cfg(test)]
     pub(crate) compilation_cache: Option<wasmtime::Cache>,
+}
+
+fn configure_stack(config: &mut Config, value: &str) -> Result<()> {
+    let kib = value
+        .parse::<usize>()
+        .context("SAT_WASM_STACK_KIB must be an integer in KiB")?;
+    ensure!(
+        (64..=65536).contains(&kib),
+        "SAT_WASM_STACK_KIB must be between 64 and 65536"
+    );
+    let bytes = kib * 1024;
+    // Keep host stack space for WASI calls on the async fiber.
+    config
+        .async_stack_size(bytes + 2 * 1024 * 1024)
+        .max_wasm_stack(bytes);
+    Ok(())
 }
 
 impl LoadedTool {
@@ -84,6 +128,12 @@ impl LoadedTool {
         cache_directory: Option<&Path>,
     ) -> Result<Self> {
         let mut config = Config::new();
+        if let Some(value) = std::env::var_os("SAT_WASM_STACK_KIB") {
+            configure_stack(
+                &mut config,
+                value.to_str().context("invalid SAT_WASM_STACK_KIB")?,
+            )?;
+        }
         let compilation_cache = cache_directory
             .map(|directory| {
                 let mut cache_config = wasmtime::CacheConfig::new();
@@ -238,6 +288,7 @@ impl LoadedTool {
         // Resolves imports and checks their types without executing guest code.
         linker.instantiate_pre(&component)?;
         Ok(Self {
+            packages: crate::package_fs::load(bytes)?.map(std::sync::Arc::new),
             metadata,
             engine,
             component,
@@ -370,7 +421,7 @@ impl LoadedTool {
                     "tool": self.metadata,
                     "parameters": self.params.iter().map(|(name,t)| json!({"name":name,"type":format!("{t:?}")})).collect::<Vec<_>>(),
                     "resources": self.filesystem_imports, "uses_http": self.uses_http,
-                    "permissions": ["--read", "--write", "--allow-http", "--deny-http"],
+                    "permissions": ["--read", "--write", "--allow-http", "--deny-http", "--allow-tcp", "--allow-listen"],
                 }))?
             );
             return Ok(());
@@ -452,9 +503,17 @@ impl LoadedTool {
             );
         }
         let mut wasi = WasiCtxBuilder::new();
-        wasi.allow_tcp(false)
+        // This guest path grants no filesystem authority.
+        wasi.env("HOME", "/home/sat");
+        let tcp_endpoints = settings.tcp_endpoints.clone();
+        let tcp_listeners = settings.tcp_listeners.clone();
+        wasi.allow_tcp(!tcp_endpoints.is_empty() || !tcp_listeners.is_empty())
             .allow_udp(false)
-            .allow_ip_name_lookup(false);
+            .allow_ip_name_lookup(false)
+            .socket_addr_check(move |address, usage| {
+                let allowed = tcp_allowed(&tcp_endpoints, &tcp_listeners, address, usage);
+                Box::pin(async move { allowed })
+            });
         let stdout = MemoryOutputPipe::new(16 * 1024 * 1024);
         let stderr = MemoryOutputPipe::new(1024 * 1024);
         if self.metadata.command_output {
@@ -481,10 +540,17 @@ impl LoadedTool {
                     wasi.args(&values.cloned().collect::<Vec<_>>());
                 }
             }
-            wasi.stdin(MemoryInputPipe::new(input.unwrap_or_default().into_bytes()))
-                .stdout(stdout.clone())
-                .stderr(stderr.clone());
+            wasi.stdin(MemoryInputPipe::new(input.unwrap_or_default().into_bytes()));
         }
+        // Result-returning guests can mirror output here for trap diagnostics.
+        wasi.stdout(stdout.clone()).stderr(stderr.clone());
+        let report_trap = || {
+            // Diagnostics must not corrupt JSON or mask the original trap.
+            let mut diagnostics = std::io::stderr().lock();
+            let _ = diagnostics.write_all(&stdout.contents());
+            let _ = diagnostics.write_all(&stderr.contents());
+            let _ = diagnostics.flush();
+        };
         let guest_cwd = if self.metadata.cli_passthrough {
             // A synthetic cwd supplies path resolution, never ambient directory access.
             let path = crate::access::convert_to_guest_path(cwd)?;
@@ -509,12 +575,26 @@ impl LoadedTool {
             }
             None
         };
+        if self.packages.is_some() {
+            for path in access
+                .grants
+                .iter()
+                .map(|g| &g.guest)
+                .chain(guest_cwd.iter())
+            {
+                ensure!(
+                    path != "/" && !crate::package_fs::contains(path),
+                    "guest path {path} overlaps the read-only package mount (/sat-packages or /1)"
+                );
+            }
+        }
         let single_file_preopens = crate::grants::configure_preopens(&mut wasi, &access)?;
         let mut store = Store::new(
             &self.engine,
             RuntimeState {
                 browser: crate::browser::Connection::new(settings.cdp_endpoint.clone())?,
                 wasi: wasi.build(),
+                packages: self.packages.clone(),
                 single_file_preopens,
                 guest_cwd,
                 granted_descriptors: Vec::new(),
@@ -530,14 +610,17 @@ impl LoadedTool {
         let instance = self
             .linker
             .instantiate_async(&mut store, &self.component)
-            .await?;
+            .await
+            .inspect_err(|_| report_trap())?;
         let f = instance
             .get_func(&mut store, &self.metadata.entrypoint)
             .context("missing entrypoint")?;
         let mut results = vec![Val::Bool(false); f.ty(&store).results().len()];
         let process_exit = match f.call_async(&mut store, &params, &mut results).await {
             Ok(()) => {
-                f.post_return_async(&mut store).await?;
+                f.post_return_async(&mut store)
+                    .await
+                    .inspect_err(|_| report_trap())?;
                 None
             }
             Err(error) => {
@@ -548,9 +631,7 @@ impl LoadedTool {
                     // for help/version. This is a status, not a guest trap.
                     Some(exit.0)
                 } else {
-                    if self.metadata.command_output {
-                        std::io::stderr().write_all(&stderr.contents())?;
-                    }
+                    report_trap();
                     return Err(error.into());
                 }
             }
@@ -813,6 +894,40 @@ mod imported_tool_tests {
             .await
             .unwrap_err();
         assert!(error.downcast_ref::<ToolExit>().is_none());
+    }
+
+    #[test]
+    fn stack_setting_keeps_host_headroom_and_rejects_bad_sizes() {
+        let mut config = Config::new();
+        configure_stack(&mut config, "8192").unwrap();
+        let engine = Engine::new(&config).unwrap();
+        assert_eq!(engine.get_async_stack_size(), 10 * 1024 * 1024);
+        for bad in ["0", "63", "-1", "65537", "8MB", ""] {
+            assert!(configure_stack(&mut config, bad).is_err());
+        }
+    }
+
+    #[test]
+    fn listening_and_connecting_are_independent() {
+        use wasmtime_wasi::sockets::SocketAddrUse::*;
+        let local = "127.0.0.1:8123".parse().unwrap();
+        let other = "127.0.0.1:8124".parse().unwrap();
+        let peer = "192.0.2.1:5555".parse().unwrap();
+        let any = "0.0.0.0:0".parse().unwrap();
+        for usage in [TcpBind, TcpListen] {
+            assert!(tcp_allowed(&[], &[local], local, usage));
+            assert!(!tcp_allowed(&[], &[local], other, usage));
+            assert!(!tcp_allowed(&[], &[local], any, usage));
+            assert!(!tcp_allowed(&[local], &[], local, usage));
+            assert!(!tcp_allowed(&[], &[peer], peer, usage));
+        }
+        assert!(tcp_allowed(&[], &[local], other, TcpAccept));
+        assert!(!tcp_allowed(&[], &[local], peer, TcpAccept));
+        assert!(!tcp_allowed(&[local], &[], other, TcpAccept));
+        assert!(!tcp_allowed(&[], &[local], local, TcpConnect));
+        assert!(tcp_allowed(&[peer], &[], any, TcpBind));
+        assert!(tcp_allowed(&[peer], &[], peer, TcpConnect));
+        assert!(!tcp_allowed(&[peer], &[local], any, TcpListen));
     }
 
     #[tokio::test]

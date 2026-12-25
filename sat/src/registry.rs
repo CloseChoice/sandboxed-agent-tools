@@ -5,7 +5,7 @@ use crate::{
     metadata::{self, ToolMetadata},
     runtime,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeMap,
     fs,
@@ -51,35 +51,116 @@ pub fn registered_tool_directory(home: &Path, name: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+const IDENTITY_FILE: &str = "installed.sha256";
+
+fn identity(manifest: &[u8], wasm: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"SAT installed tool v1\0");
+    hash.update((manifest.len() as u64).to_le_bytes());
+    hash.update(manifest);
+    hash.update(wasm);
+    format!("{:x}", hash.finalize())
+}
+
+fn check_identity(dir: &Path, manifest: &[u8], wasm: &[u8], saved: &ToolSettings) -> Result<()> {
+    let installed = match fs::read_to_string(dir.join(IDENTITY_FILE)) {
+        Ok(value) => value,
+        // Existing installations predate the receipt. Preserve their current configuration.
+        Err(err)
+            if err.kind() == std::io::ErrorKind::NotFound
+                && saved.approved_tool_sha256.is_none() =>
+        {
+            return Ok(());
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let id = identity(manifest, wasm);
+    ensure!(
+        installed == id,
+        "installed tool has changed; reinstall it before running"
+    );
+    let grants = !saved.file_permissions.read.is_empty()
+        || !saved.file_permissions.write.is_empty()
+        || saved.http_permissions.deny_http.is_some()
+        || saved
+            .http_permissions
+            .allow_http
+            .as_ref()
+            .is_some_and(|hosts| !hosts.is_empty())
+        || saved.cdp_endpoint.is_some();
+    ensure!(
+        !grants || saved.approved_tool_sha256.as_ref() == Some(&id),
+        "saved permissions were not reviewed for this installed tool; review its settings and installed.sha256 before granting access"
+    );
+    Ok(())
+}
+
 pub fn load(home: &Path, name: &str) -> Result<runtime::LoadedTool> {
+    load_for_run(home, name, &ToolSettings::default())
+}
+
+pub fn load_for_run(home: &Path, name: &str, saved: &ToolSettings) -> Result<runtime::LoadedTool> {
     let dir = registered_tool_directory(home, name)?;
-    let metadata = ToolMetadata::parse(&fs::read_to_string(dir.join("tool.toml"))?)?;
+    let manifest = fs::read_to_string(dir.join("tool.toml"))?;
+    let metadata = ToolMetadata::parse(&manifest)?;
     ensure!(metadata.name == name, "registered tool name mismatch");
-    runtime::LoadedTool::load_with_cache(
-        &fs::read(dir.join("tool.wasm"))?,
-        metadata,
-        Some(&home.join(".cache")),
-    )
+    let wasm = fs::read(dir.join("tool.wasm"))?;
+    check_identity(&dir, manifest.as_bytes(), &wasm, saved)?;
+    runtime::LoadedTool::load_with_cache(&wasm, metadata, Some(&home.join(".cache")))
+}
+
+const MIB: u64 = 1024 * 1024;
+const MAX_ARCHIVE: u64 = 512 * MIB;
+const MAX_ENTRIES: usize = 128;
+
+fn entry_limit(name: &str) -> u64 {
+    match name {
+        "tool.wasm" => MAX_ARCHIVE,
+        "THIRD_PARTY_NOTICES.txt" => 16 * MIB,
+        _ => 256 * 1024,
+    }
 }
 
 fn read_archive_entry(
     files: &mut BTreeMap<String, Vec<u8>>,
     name: &str,
-    mut entry: impl Read,
+    declared: u64,
+    entry: impl Read,
 ) -> Result<()> {
     ensure!(!files.contains_key(name), "duplicate archive entry {name}");
+    ensure!(
+        declared <= entry_limit(name),
+        "oversized archive entry {name}"
+    );
     let mut bytes = vec![];
-    entry.read_to_end(&mut bytes)?;
+    entry.take(declared + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 == declared,
+        "archive size mismatch for {name}"
+    );
     files.insert(name.into(), bytes);
     Ok(())
 }
 
 pub fn extract(path: &Path, zip: bool, destination: &Path) -> Result<()> {
+    let source = fs::File::open(path)?;
+    let info = source.metadata()?;
+    ensure!(
+        info.is_file() && info.len() <= MAX_ARCHIVE,
+        "expected a regular archive of at most 512 MiB"
+    );
     let mut files = BTreeMap::new();
     if zip {
-        let mut archive = zip::ZipArchive::new(fs::File::open(path)?)?;
-        for i in 0..archive.len() {
-            let entry = archive.by_index(i)?;
+        // Iterate the directory without building an unbounded index or merging duplicate names.
+        let mut archive = zip::unstable::read::ZipIterable::try_new(source, Default::default())?;
+        ensure!(archive.len() <= MAX_ENTRIES, "too many ZIP entries");
+        let mut entries = archive.files_with_reader(
+            fs::File::open(path)?,
+            zip::ZipReadOptions::new().enforce_header_consistency(true),
+        )?;
+        while let Some(entry) = entries.next() {
+            let entry = entry?;
             let name = entry.name()?;
             if let Some(expected) = REQUIRED_PACKAGE_FILES
                 .iter()
@@ -91,12 +172,14 @@ pub fn extract(path: &Path, zip: bool, destination: &Path) -> Result<()> {
                     !entry.is_dir() && (mode == 0 || mode == 0o100000),
                     "required archive entries must be regular files"
                 );
-                read_archive_entry(&mut files, expected, entry)?;
+                read_archive_entry(&mut files, expected, entry.size(), entry)?;
             }
         }
     } else {
-        let mut archive = tar::Archive::new(fs::File::open(path)?);
-        for entry in archive.entries()? {
+        let mut archive = tar::Archive::new(source);
+        // All supported names fit in a plain header. Avoid allocating extension records.
+        for (index, entry) in archive.entries()?.raw(true).enumerate() {
+            ensure!(index < MAX_ENTRIES, "too many TAR entries");
             let entry = entry?;
             let name = entry.path_bytes();
             if let Some(expected) = REQUIRED_PACKAGE_FILES
@@ -108,7 +191,7 @@ pub fn extract(path: &Path, zip: bool, destination: &Path) -> Result<()> {
                     entry.header().entry_type().is_file(),
                     "required archive entries must be regular files"
                 );
-                read_archive_entry(&mut files, expected, entry)?;
+                read_archive_entry(&mut files, expected, entry.size(), entry)?;
             }
         }
     }
@@ -119,9 +202,21 @@ pub fn extract(path: &Path, zip: bool, destination: &Path) -> Result<()> {
         );
     }
     for (name, bytes) in files {
-        fs::write(destination.join(name), bytes)?;
+        fs::File::create_new(destination.join(name))?.write_all(&bytes)?;
     }
     Ok(())
+}
+
+fn valid_install_name(name: &str) -> bool {
+    if !metadata::valid_name(name) || name.len() > 128 || name.starts_with('-') {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    !metadata::RESERVED.contains(&lower.as_str())
+        && !matches!(lower.as_str(), "con" | "aux" | "prn" | "nul")
+        && !(lower.len() == 4
+            && (lower.starts_with("com") || lower.starts_with("lpt"))
+            && lower.as_bytes()[3].is_ascii_digit())
 }
 
 fn parse_suggested_permissions(text: &str) -> Result<ToolSettings> {
@@ -150,8 +245,31 @@ fn parse_suggested_permissions(text: &str) -> Result<ToolSettings> {
         )]))
     });
     let settings: ToolSettings = value.try_into()?;
+    let files = &settings.file_permissions;
+    for rule in files
+        .read
+        .iter()
+        .chain(&files.write)
+        .chain(&files.deny_read)
+        .chain(&files.deny_write)
+        .chain(settings.http_permissions.allow_http.iter().flatten())
+        .chain(settings.http_permissions.deny_http.iter().flatten())
+    {
+        check_display_text(rule)?;
+    }
     settings.http_permissions.validate()?;
     Ok(settings)
+}
+
+fn check_display_text(text: &str) -> Result<()> {
+    ensure!(
+        !text.chars().any(|c| c.is_control()
+            || matches!(c,
+            '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' |
+            '\u{2060}'..='\u{206f}' | '\u{feff}')),
+        "control or directional formatting character in permission suggestion"
+    );
+    Ok(())
 }
 
 fn format_permission_list(value: &Option<Vec<String>>) -> String {
@@ -219,6 +337,12 @@ fn review_suggested_permissions(
     input: &mut impl BufRead,
     output: &mut impl Write,
 ) -> Result<ToolSettings> {
+    if settings.http_permissions.deny_http.is_some() {
+        writeln!(
+            output,
+            "WARNING: deny-http allows every HTTP host except those listed. An empty deny list allows ALL hosts."
+        )?;
+    }
     writeln!(
         output,
         "Suggested permissions:\nread = {}\nwrite = {}\ndeny-read = {}\ndeny-write = {}\nallow-http = {}\ndeny-http = {}",
@@ -246,7 +370,8 @@ fn review_suggested_permissions(
                 crate::access::match_patterns(&chosen).map(|_| ())
             } else {
                 chosen.iter().try_for_each(|p| {
-                    let path = crate::access::expand_path(p, home, cwd)?;
+                    let host = p.split_once("::").map_or(p.as_str(), |(host, _)| host);
+                    let path = crate::access::expand_path(host, home, cwd)?;
                     ensure!(path.exists(), "grant path must exist");
                     Ok(())
                 })
@@ -287,6 +412,22 @@ fn review_suggested_permissions(
     Ok(settings)
 }
 
+fn verify_archive(path: &Path, expected: &str) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let mut file = fs::File::open(path)?.take(MAX_ARCHIVE + 1);
+    ensure!(
+        std::io::copy(&mut file, &mut hash)? <= MAX_ARCHIVE,
+        "archive exceeds 512 MiB"
+    );
+    let actual = format!("{:x}", hash.finalize());
+    ensure!(
+        actual.eq_ignore_ascii_case(expected),
+        "archive SHA-256 mismatch"
+    );
+    Ok(())
+}
+
 pub async fn register(
     source: &str,
     force: bool,
@@ -295,6 +436,24 @@ pub async fn register(
     input: &mut impl BufRead,
     output: &mut impl Write,
 ) -> Result<()> {
+    register_checked(source, force, None, home, cwd, input, output).await
+}
+
+pub async fn register_checked(
+    source: &str,
+    force: bool,
+    expected: Option<&str>,
+    home: &Path,
+    cwd: &Path,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Result<()> {
+    if let Some(expected) = expected {
+        ensure!(
+            expected.len() == 64 && expected.bytes().all(|b| b.is_ascii_hexdigit()),
+            "expected a 64-digit SHA-256 value"
+        );
+    }
     let temporary = tempfile::tempdir()?;
     let url = reqwest::Url::parse(source)
         .ok()
@@ -310,13 +469,35 @@ pub async fn register(
             "archive must be .tar or .zip"
         );
         let path = temporary.path().join("download");
-        let mut response = reqwest::Client::new()
-            .get(url)
-            .send()
-            .await?
-            .error_for_status()?;
-        let mut file = fs::File::create(&path)?;
+        let loopback = match url.host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            _ => false,
+        };
+        ensure!(
+            url.scheme() == "https" || loopback,
+            "remote archives require HTTPS"
+        );
+        let mut client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(300));
+        if url.scheme() == "https" {
+            client = client.https_only(true);
+        } else {
+            client = client
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none());
+        }
+        let mut response = client.build()?.get(url).send().await?.error_for_status()?;
+        ensure!(response.status().is_success(), "archive download failed");
+        ensure!(
+            response.content_length().unwrap_or(0) <= MAX_ARCHIVE,
+            "archive exceeds 512 MiB"
+        );
+        let mut remaining = MAX_ARCHIVE;
+        let mut file = fs::File::create_new(&path)?;
         while let Some(chunk) = response.chunk().await? {
+            remaining = remaining
+                .checked_sub(chunk.len() as u64)
+                .context("archive exceeds 512 MiB")?;
             file.write_all(&chunk)?;
         }
         (path, extension)
@@ -331,15 +512,33 @@ pub async fn register(
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_owned();
+        // When pinning local input, extract the private copy we actually hashed.
+        let path = if expected.is_some() {
+            let staged = temporary.path().join("archive");
+            let mut input = fs::File::open(&path)?.take(MAX_ARCHIVE + 1);
+            let mut output = fs::File::create_new(&staged)?;
+            ensure!(
+                std::io::copy(&mut input, &mut output)? <= MAX_ARCHIVE,
+                "archive exceeds 512 MiB"
+            );
+            staged
+        } else {
+            path
+        };
         (path, extension)
     };
     ensure!(
         ["tar", "zip"].contains(&extension.as_str()),
         "archive must be .tar or .zip"
     );
+    if let Some(expected) = expected {
+        verify_archive(&archive, expected)?;
+    }
     extract(&archive, extension == "zip", temporary.path())?;
-    let meta = ToolMetadata::parse(&fs::read_to_string(temporary.path().join("tool.toml"))?)?;
+    let manifest = fs::read_to_string(temporary.path().join("tool.toml"))?;
+    let meta = ToolMetadata::parse(&manifest)?;
     let name = meta.name.clone();
+    ensure!(valid_install_name(&name), "invalid installation name");
     let tools = home.join("tools");
     let destination = tools.join(&name);
     ensure!(
@@ -348,17 +547,20 @@ pub async fn register(
     );
     writeln!(output, "Compiling and validating {name} for this host...")?;
     output.flush()?;
-    runtime::LoadedTool::load_with_cache(
-        &fs::read(temporary.path().join("tool.wasm"))?,
-        meta,
-        Some(&home.join(".cache")),
-    )?;
+    let wasm = fs::read(temporary.path().join("tool.wasm"))?;
+    let id = identity(manifest.as_bytes(), &wasm);
+    runtime::LoadedTool::load_with_cache(&wasm, meta, Some(&home.join(".cache")))?;
     let suggested =
         parse_suggested_permissions(&fs::read_to_string(temporary.path().join("defaults.toml"))?)?;
     // Validate configuration before prompting or changing any installed state.
     let mut local = Configuration::read(&config::project_config(cwd))?;
     let mut effective = Configuration::effective(home, cwd)?;
-    let chosen = review_suggested_permissions(suggested, home, cwd, input, output)?;
+    writeln!(
+        output,
+        "Review permissions for {name} (installed SHA-256 {id})"
+    )?;
+    let mut chosen = review_suggested_permissions(suggested, home, cwd, input, output)?;
+    chosen.approved_tool_sha256 = Some(id.clone());
     effective.tools.insert(name.clone(), chosen.clone());
     let mut installed = registered_tool_names(home)?;
     if !installed.contains(&name) {
@@ -366,42 +568,105 @@ pub async fn register(
     }
     effective.check_aliases(&installed)?;
     local.tools.insert(name.clone(), chosen);
-    fs::create_dir_all(&tools)?;
-    let stage = tempfile::tempdir_in(&tools)?;
-    let staged_tool = stage.path().join("new");
-    fs::create_dir(&staged_tool)?;
-    for file in REQUIRED_PACKAGE_FILES {
-        fs::copy(temporary.path().join(file), staged_tool.join(file))?;
-    }
-    for file in OPTIONAL_PACKAGE_FILES {
-        let source = temporary.path().join(file);
-        if source.try_exists()? {
-            fs::copy(source, staged_tool.join(file))?;
-        }
-    }
-    let backup = stage.path().join("old");
-    let existed = destination.try_exists()?;
-    if existed {
-        fs::rename(&destination, &backup)?;
-    }
-    if let Err(e) = fs::rename(&staged_tool, &destination) {
-        if existed {
-            fs::rename(&backup, &destination)?;
-        }
-        return Err(e.into());
-    }
-    if let Err(e) = config::save(&config::project_config(cwd), &local) {
-        fs::remove_dir_all(&destination)?;
-        if existed {
-            fs::rename(&backup, &destination)?;
-        }
-        return Err(e);
-    }
+    publish_tool(temporary.path(), &destination, &id, force, || {
+        config::save(&config::project_config(cwd), &local)
+    })?;
     writeln!(output, "Registered {name} (compiled and ready to run)")?;
     Ok(())
 }
 
+/// Register a locally built and validated environment without granting permissions.
+pub fn register_generated(
+    bytes: &[u8],
+    metadata: &ToolMetadata,
+    replace: bool,
+    home: &Path,
+    cwd: &Path,
+) -> Result<()> {
+    let manifest = toml::to_string(metadata)?;
+    let metadata = ToolMetadata::parse(&manifest)?;
+    ensure!(
+        valid_install_name(&metadata.name),
+        "invalid installation name"
+    );
+    let id = identity(manifest.as_bytes(), bytes);
+    let source = tempfile::tempdir()?;
+    fs::write(source.path().join("tool.wasm"), bytes)?;
+    fs::write(source.path().join("tool.toml"), manifest)?;
+    fs::write(source.path().join("defaults.toml"), "")?;
+    let mut installed = registered_tool_names(home)?;
+    if !installed.contains(&metadata.name) {
+        installed.push(metadata.name.clone());
+    }
+    Configuration::effective(home, cwd)?.check_aliases(&installed)?;
+    let destination = home.join("tools").join(&metadata.name);
+    publish_tool(source.path(), &destination, &id, replace, || Ok(()))
+}
+
+fn publish_tool(
+    source: &Path,
+    destination: &Path,
+    id: &str,
+    replace: bool,
+    finish: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let tools = destination.parent().context("missing tools directory")?;
+    fs::create_dir_all(tools)?;
+    ensure!(
+        fs::symlink_metadata(tools)?.is_dir(),
+        "expected a real tools directory"
+    );
+    let stage = tempfile::tempdir_in(tools)?;
+    let staged_tool = stage.path().join("new");
+    fs::create_dir(&staged_tool)?;
+    fs::write(staged_tool.join(IDENTITY_FILE), id)?;
+    for file in REQUIRED_PACKAGE_FILES {
+        fs::copy(source.join(file), staged_tool.join(file))?;
+    }
+    for file in OPTIONAL_PACKAGE_FILES {
+        let path = source.join(file);
+        if path.try_exists()? {
+            fs::copy(path, staged_tool.join(file))?;
+        }
+    }
+    let backup = stage.path().join("old");
+    let existed = match fs::symlink_metadata(destination) {
+        Ok(info) => {
+            ensure!(info.is_dir(), "refusing to replace a non-directory tool");
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(!existed || replace, "tool already exists");
+    if existed {
+        fs::rename(destination, &backup)?;
+    }
+    if let Err(error) = fs::rename(&staged_tool, destination) {
+        if existed {
+            fs::rename(&backup, destination)?;
+        }
+        return Err(error.into());
+    }
+    if let Err(error) = finish() {
+        fs::remove_dir_all(destination)?;
+        if existed {
+            fs::rename(&backup, destination)?;
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub fn unregister(name: &str, home: &Path, cwd: &Path) -> Result<()> {
+    unregister_tool(name, home, cwd, false)
+}
+
+pub fn unregister_python_venv(name: &str, home: &Path, cwd: &Path) -> Result<()> {
+    unregister_tool(name, home, cwd, true)
+}
+
+fn unregister_tool(name: &str, home: &Path, cwd: &Path, python_venv_only: bool) -> Result<()> {
     let dir = registered_tool_directory(home, name)?;
     let paths = [home.join("config.toml"), config::project_config(cwd)];
     let mut changes = vec![];
@@ -414,6 +679,21 @@ pub fn unregister(name: &str, home: &Path, cwd: &Path) -> Result<()> {
     let temporary = tempfile::tempdir_in(home.join("tools"))?;
     let backup = temporary.path().join("tool");
     fs::rename(&dir, &backup)?;
+    if python_venv_only {
+        // Earlier Python environments used the same description in their manifests.
+        let validate = || -> Result<()> {
+            let metadata = ToolMetadata::parse(&fs::read_to_string(backup.join("tool.toml"))?)?;
+            ensure!(
+                metadata.name == name && metadata.description == crate::python_venv::DESCRIPTION,
+                "{name} is not a SAT Python environment"
+            );
+            Ok(())
+        };
+        if let Err(error) = validate() {
+            fs::rename(&backup, &dir)?;
+            return Err(error);
+        }
+    }
     for (i, (path, _, c)) in changes.iter().enumerate() {
         if let Err(e) = config::save(path, c) {
             for (path, bytes, _) in changes.iter().take(i) {
@@ -548,5 +828,127 @@ mod archive_tests {
         assert!(extract(&path, false, destination.path()).is_err());
         assert!(!destination.path().join("THIRD_PARTY_NOTICES.txt").exists());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod installation_tests {
+    use super::*;
+
+    #[test]
+    fn permission_review_binds_both_installed_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let id = identity(b"manifest", b"component");
+        fs::write(root.join(IDENTITY_FILE), &id)?;
+        let mut saved = ToolSettings::default();
+        saved.file_permissions.read.push("/data".into());
+        assert!(check_identity(root, b"manifest", b"component", &saved).is_err());
+        saved.approved_tool_sha256 = Some(id);
+        check_identity(root, b"manifest", b"component", &saved)?;
+        assert!(check_identity(root, b"changed", b"component", &saved).is_err());
+        assert!(check_identity(root, b"manifest", b"changed", &saved).is_err());
+        fs::write(
+            root.join(IDENTITY_FILE),
+            identity(b"manifest", b"replacement"),
+        )?;
+        assert!(check_identity(root, b"manifest", b"replacement", &saved).is_err());
+        check_identity(root, b"manifest", b"replacement", &ToolSettings::default())?;
+        fs::remove_file(root.join(IDENTITY_FILE))?;
+        assert!(check_identity(root, b"manifest", b"component", &saved).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn stale_network_settings_are_not_implicitly_approved() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join(IDENTITY_FILE), identity(b"a", b"b"))?;
+        for defaults in ["allow-http=['example.org']", "deny-http=[]"] {
+            let saved = parse_suggested_permissions(&format!("[http_permissions]\n{defaults}"))?;
+            assert!(check_identity(dir.path(), b"a", b"b", &saved).is_err());
+        }
+        let mut saved = ToolSettings::default();
+        saved.cdp_endpoint = Some("ws://127.0.0.1:1234".into());
+        assert!(check_identity(dir.path(), b"a", b"b", &saved).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn package_cannot_approve_itself_or_obscure_the_review() {
+        for defaults in [
+            "approved-tool-sha256='invalid'",
+            "cdp-endpoint='invalid'",
+            "[file_permissions]\nread=[\"path\\u202e\"]",
+            "[file_permissions]\nwrite=[\"path\\n\"]",
+        ] {
+            assert!(parse_suggested_permissions(defaults).is_err());
+        }
+        assert!(parse_suggested_permissions("[file_permissions]\nread=['$PWD/files']").is_ok());
+    }
+
+    #[test]
+    fn failed_configuration_commit_restores_previous_installation() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let destination = root.path().join("tools/fixture");
+        let source = tempfile::tempdir()?;
+        for name in REQUIRED_PACKAGE_FILES {
+            fs::write(source.path().join(name), b"original")?;
+        }
+        publish_tool(source.path(), &destination, "original-id", false, || Ok(()))?;
+        fs::write(source.path().join("tool.wasm"), b"new")?;
+        let result = publish_tool(source.path(), &destination, "new-id", true, || {
+            anyhow::bail!("configuration save failed")
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(destination.join("tool.wasm"))?, b"original");
+        assert_eq!(fs::read(destination.join(IDENTITY_FILE))?, b"original-id");
+        Ok(())
+    }
+
+    #[test]
+    fn entry_limits_enforce_real_and_declared_sizes() -> Result<()> {
+        let mut files = BTreeMap::new();
+        let name = "tool.toml";
+        for size in [0, 2, entry_limit(name) + 1, u64::MAX] {
+            assert!(read_archive_entry(&mut files, name, size, b"a".as_slice()).is_err());
+            assert!(files.is_empty());
+        }
+        read_archive_entry(&mut files, name, 1, b"a".as_slice())?;
+        assert!(read_archive_entry(&mut files, name, 1, b"a".as_slice()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn excessive_zip_entries_are_rejected_before_extraction() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("tool.zip");
+        let mut writer = zip::ZipWriter::new(fs::File::create(&path)?);
+        for index in 0..=MAX_ENTRIES {
+            writer.start_file(index.to_string(), zip::write::SimpleFileOptions::default())?;
+        }
+        writer.finish()?;
+        let err = extract(&path, true, dir.path()).unwrap_err();
+        assert!(err.to_string().contains("too many ZIP entries"));
+        Ok(())
+    }
+
+    #[test]
+    fn archive_pin_is_checked_before_extraction() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("fixture.tar");
+        fs::write(&path, "abc")?;
+        let expected = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+        verify_archive(&path, expected)?;
+        fs::write(&path, "other")?;
+        assert!(verify_archive(&path, expected).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn install_names_are_portable() {
+        for name in ["CON", "lpt1", "aux", "NuL", "-flag", "Config", ""] {
+            assert!(!valid_install_name(name));
+        }
+        assert!(valid_install_name("python-314"));
     }
 }

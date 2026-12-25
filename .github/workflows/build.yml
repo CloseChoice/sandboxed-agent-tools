@@ -102,6 +102,14 @@ jobs:
       - name: Cross-compile CPython stdlib extensions
         if: matrix.tool == 'python'
         run: python3 external_tools/python/build_native.py
+      - name: Share the Python release profile with every SAT host
+        if: matrix.tool == 'python'
+        uses: actions/upload-artifact@v7
+        with:
+          name: python-wasi-stdlib
+          path: external_tools/python/target/native/
+          if-no-files-found: error
+          retention-days: 1
       - name: Build the installable WASI archive
         run: bash "external_tools/$TOOL/package.sh" tar
       - name: Verify archive contents and metadata
@@ -138,6 +146,10 @@ jobs:
           pattern: tool-*
           path: release-assets
           merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: python-wasi-stdlib
+          path: external_tools/python/target/native
       - name: Build SAT from this release's sources
         run: cargo build --locked --manifest-path sat/Cargo.toml
       - name: Check archives, register tools, and validate their entrypoints
@@ -183,6 +195,7 @@ jobs:
           cp release-assets/python.tar external_tools/python/dist/python.tar
           python3 external_tools/python/tests/test_stdlib.py --skip-build --require-native --sat sat/target/debug/sat
           python3 external_tools/python/tests/test_http.py --sat sat/target/debug/sat
+          python3 external_tools/python/tests/test_environments.py --sat sat/target/debug/sat
 
   build-sat:
     name: SAT host (${{ matrix.target }})
@@ -219,6 +232,10 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
       - name: Check installer scripts
         run: python3 scripts/test_installers.py
+      - uses: actions/download-artifact@v8
+        with:
+          name: python-wasi-stdlib
+          path: external_tools/python/target/native
       - name: Build native SAT executable
         run: cargo build --locked --release --manifest-path sat/Cargo.toml --target "$HOST_TARGET"
       - name: Test native host capability boundaries

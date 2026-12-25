@@ -5,7 +5,7 @@
 /// sat <command> (e.g. list, config, register, etc.)
 /// And tool calling
 /// sat <toolname> <toolarg1> <toolarg2> --<toolkwarg1> <toolkwargvalue1> ... --
-/// --<read/write/allow-http/deny_http> <path or uri>
+/// --<read/write/allow-http/deny-http/allow-tcp/allow-listen> <path or endpoint>
 use crate::config::ToolSettings;
 use anyhow::Result;
 use clap::{ArgAction, Parser, Subcommand};
@@ -45,6 +45,9 @@ pub enum Action {
     /// Register a local or remote .tar/.zip archive, reviewing its permissions.
     Register {
         source: String,
+        /// Verify the archive against a trusted SHA-256 digest before extraction.
+        #[arg(long, value_name = "HEX")]
+        sha256: Option<String>,
         #[arg(short = 'f', long)]
         force: bool,
     },
@@ -53,8 +56,57 @@ pub enum Action {
     Unregister { tool: String },
     /// Show effective settings.
     Config { tool: Option<String> },
+    /// Manage isolated WASI Python environments.
+    PythonVenv {
+        #[command(subcommand)]
+        command: PythonVenvAction,
+    },
+    /// Open the local execution dashboard or manage opt-in history.
+    Dashboard {
+        #[command(subcommand)]
+        command: Option<DashboardAction>,
+        #[arg(long, default_value_t = 7331)]
+        port: u16,
+        #[arg(long)]
+        no_open: bool,
+    },
     #[command(external_subcommand)]
     Run(Vec<String>),
+}
+
+#[derive(Subcommand)]
+pub enum PythonVenvAction {
+    /// Build a WASI Python environment. Omit packages for the standalone profile.
+    Install {
+        requirements: Vec<String>,
+        #[arg(long)]
+        name: String,
+        /// Explicit named index from python-registries.toml. Defaults to wasiwheels.org or sat.toml.
+        #[arg(long)]
+        registry: Option<String>,
+        /// Resolve exact pins and dependencies only from local .whl files.
+        #[arg(long, conflicts_with_all = ["registry", "packages_dir"])]
+        wheels_dir: Option<std::path::PathBuf>,
+        #[arg(long)]
+        packages_dir: Option<std::path::PathBuf>,
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Remove an installed WASI Python environment.
+    Remove {
+        #[arg(long)]
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum DashboardAction {
+    /// Start recording tool invocations.
+    Enable,
+    /// Stop recording tool invocations.
+    Disable,
+    /// Delete recorded tool invocations.
+    Reset,
 }
 
 #[derive(Parser, Default)]
@@ -65,12 +117,18 @@ struct Permissions {
     allow_cdp: Option<String>,
     #[arg(long, action=ArgAction::Append, num_args=0..=1, default_missing_value="", value_name="PATH")]
     read: Option<Vec<String>>,
-    #[arg(long, action=ArgAction::Append, num_args=0..=1, default_missing_value="", value_name="PATH")]
+    #[arg(long, alias = "read-write", action=ArgAction::Append, num_args=0..=1, default_missing_value="", value_name="PATH")]
     write: Option<Vec<String>>,
     #[arg(long, action=ArgAction::Append, num_args=0..=1, default_missing_value="", conflicts_with="deny_http",value_name="HOSTNAME")]
     allow_http: Option<Vec<String>>,
     #[arg(long, action=ArgAction::Append, num_args=0..=1, default_missing_value="", conflicts_with="allow_http",value_name="HOSTNAME")]
     deny_http: Option<Vec<String>>,
+    /// Allow an outbound TCP connection to one numeric IP and port.
+    #[arg(long, action = ArgAction::Append, value_name = "IP:PORT")]
+    allow_tcp: Vec<std::net::SocketAddr>,
+    /// Allow a TCP listener on an exact numeric loopback address and nonzero port.
+    #[arg(long, action = ArgAction::Append, value_name = "IP:PORT")]
+    allow_listen: Vec<std::net::SocketAddr>,
 }
 
 pub fn apply_permission_overrides(
@@ -84,11 +142,14 @@ pub fn apply_permission_overrides(
             [
                 "--read",
                 "--write",
+                "--read-write",
                 // Reserve the retired flags so clap rejects them even in first position.
                 "--deny-read",
                 "--deny-write",
                 "--allow-http",
                 "--deny-http",
+                "--allow-tcp",
+                "--allow-listen",
                 "--allow-cdp",
             ]
             .iter()
@@ -100,6 +161,20 @@ pub fn apply_permission_overrides(
     let permissions = Permissions::try_parse_from(
         std::iter::once("permissions".into()).chain(args[separator + 1..].iter().cloned()),
     )?;
+    for endpoint in &permissions.allow_tcp {
+        anyhow::ensure!(
+            !endpoint.ip().is_unspecified() && endpoint.port() != 0,
+            "--allow-tcp requires a destination IP and a nonzero port"
+        );
+    }
+    for endpoint in &permissions.allow_listen {
+        anyhow::ensure!(
+            endpoint.ip().is_loopback() && endpoint.port() != 0,
+            "--allow-listen requires a loopback IP and a nonzero port"
+        );
+    }
+    settings.tcp_endpoints = permissions.allow_tcp;
+    settings.tcp_listeners = permissions.allow_listen;
     if let Some(endpoint) = permissions.allow_cdp {
         crate::browser::validate_endpoint(&endpoint)?;
         settings.cdp_endpoint = Some(endpoint);
@@ -140,6 +215,80 @@ pub fn apply_permission_overrides(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tcp_permissions_require_exact_numeric_destinations() {
+        let mut settings = ToolSettings::default();
+        let args = [
+            "-m",
+            "pytest",
+            "--",
+            "--allow-tcp",
+            "127.0.0.1:443",
+            "--allow-tcp=[::1]:8443",
+        ]
+        .map(String::from);
+        assert_eq!(
+            apply_permission_overrides(&args, &mut settings).unwrap(),
+            ["-m", "pytest"]
+        );
+        assert_eq!(
+            settings.tcp_endpoints,
+            [
+                "127.0.0.1:443".parse().unwrap(),
+                "[::1]:8443".parse().unwrap(),
+            ]
+        );
+        for endpoint in ["localhost:443", "127.0.0.1:0", "0.0.0.0:443", "*:443"] {
+            let args = ["--", "--allow-tcp", endpoint].map(String::from);
+            assert!(apply_permission_overrides(&args, &mut settings).is_err());
+        }
+    }
+
+    #[test]
+    fn listener_grants_are_explicit_and_never_saved() {
+        let mut settings = ToolSettings::default();
+        let args = [
+            "app.py",
+            "--",
+            "--allow-listen=127.0.0.1:8080",
+            "--allow-listen",
+            "[::1]:8000",
+        ]
+        .map(String::from);
+        assert_eq!(
+            apply_permission_overrides(&args, &mut settings).unwrap(),
+            ["app.py"]
+        );
+        assert_eq!(
+            settings.tcp_listeners,
+            [
+                "127.0.0.1:8080".parse().unwrap(),
+                "[::1]:8000".parse().unwrap()
+            ]
+        );
+        assert!(settings.tcp_endpoints.is_empty());
+        let serialized = toml::to_string(&settings).unwrap();
+        assert!(!serialized.contains("8080"));
+        assert!(
+            toml::from_str::<ToolSettings>(&serialized)
+                .unwrap()
+                .tcp_listeners
+                .is_empty()
+        );
+        for endpoint in [
+            "localhost:80",
+            "127.0.0.1:0",
+            "0.0.0.0:80",
+            "[::]:80",
+            "192.0.2.1:80",
+            "[::ffff:127.0.0.1]:80",
+            "*:80",
+        ] {
+            let args = ["--", "--allow-listen", endpoint].map(String::from);
+            assert!(apply_permission_overrides(&args, &mut ToolSettings::default()).is_err());
+        }
+    }
 
     #[test]
     fn filesystem_exclusions_are_configuration_only() {

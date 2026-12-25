@@ -5,6 +5,32 @@ CPython 3.14 in a WASI component, built from [app.py](app.py) and
 The trusted host-side builder needs Python 3 with venv/pip and network access
 on first use. It does not run submitted code on the host.
 
+Standalone Python is the zero-package case of the same builder used by
+`sat python-venv install`. SAT embeds the trusted build script, guest code,
+HTTP adapter, WIT definitions and staged WASI extensions at Cargo build time.
+The wheel resolver supplies an isolated guest site directory when requested.
+The host invokes the build script with Python isolated mode. Package imports
+and startup hooks run inside WASI.
+
+Environments built with wheels carry a ZIP of their Python sources, data and
+distribution metadata in the component's `sat.packages.v1` custom section.
+SAT exposes it through WASI at `/sat-packages` without a host directory grant.
+Python and native code can open paths, seek and list directories. For example,
+`ssl.SSLContext.load_verify_locations(cafile=certifi.where())` can read the
+bundled CA file. This grants no network access.
+
+The runtime indexes the tree once per loaded component and decompresses each
+file on first read. Handles share immutable bytes. The pinned componentizer
+uses `/1` for site-packages, so that name aliases the same tree for paths
+cached during initialization. Both roots reject changes and overlapping host
+grants. Standalone Python reserves neither name. Native extensions are linked
+separately. The package tree contains no host links or extracted files.
+
+Rebuild existing environments with `sat python-venv install ... --replace`
+using the updated SAT binary. Previously generated components retain their
+original loader. Preserve custom sections when moving new components and use
+a SAT runtime with package mount support.
+
 The release includes native WASI extensions for `bz2`, `lzma`, `mmap` and
 `ssl`. To reproduce that build on Linux, first run the following from the
 repository root with CPython 3.14, Git, Make, Perl, a C compiler and WASI SDK
@@ -17,9 +43,14 @@ export WASI_SDK_PATH=/path/to/wasi-sdk-34.0
 python3.14 external_tools/python/build_native.py
 ```
 
+Build SAT after staging the extensions. A previously compiled host must
+be rebuilt to pick them up. CI shares one set of WASI extensions across the
+standalone package and all release host targets. The native extension files
+are build inputs and users of a release binary do not need a local WASI SDK.
+
 Package the component from the repository root. Packaging uses the extensions
 in `target/native` when present. On a clean checkout, skipping the native
-build produces a smaller component without those four modules.
+build produces the smaller portable profile for both build paths.
 
 ```sh
 bash external_tools/python/package.sh       # dist/python.tar
