@@ -11,7 +11,19 @@ SITE = "/1"
 ROOT = "/sat-packages"
 
 
-def preload(names):
+class _DeferredImports:
+    """Replay failed dependency imports without repeating their side effects."""
+
+    def __init__(self):
+        self.errors = {}
+
+    def find_spec(self, fullname, path=None, target=None):
+        error = self.errors.get(fullname)
+        if error is not None:
+            raise error.with_traceback(None)
+
+
+def preload(names, dependencies):
     """Compile wheel source under its runtime filename, including nested code."""
     import importlib
     import os
@@ -41,8 +53,28 @@ def preload(names):
         for path in list(sys.path):
             if path and os.path.isdir(path):
                 site.addsitedir(path)
+        # A requested module (and anything it actually needs) must load.
         for name in names:
             importlib.import_module(name)
+
+        # Preload other modules to capture their stdlib dependencies, but
+        # defer their Python exceptions until the program tries to use them.
+        deferred = _DeferredImports()
+        for name in dependencies:
+            if name in sys.modules and sys.modules[name] is not None:
+                continue
+            before = set(sys.modules)
+            try:
+                importlib.import_module(name)
+            except Exception as exc:
+                # importlib removes the failed parent but leaves successfully
+                # imported children behind. Do not expose that partial tree.
+                for child in sys.modules.keys() - before:
+                    if child.startswith(name + "."):
+                        sys.modules.pop(child, None)
+                deferred.errors[name] = exc.with_traceback(None)
+                if len(deferred.errors) == 1:
+                    sys.meta_path.insert(0, deferred)
     finally:
         machinery.SourceFileLoader.source_to_code = original
         initializing = False

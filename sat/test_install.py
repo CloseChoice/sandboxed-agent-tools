@@ -3,6 +3,9 @@
 Run with the Python interpreter used by pip: python3 -I sat/test_install.py
 """
 import io
+import json
+import subprocess
+import sys
 from pathlib import Path
 import runpy
 import stat
@@ -14,6 +17,30 @@ installer = runpy.run_path(str(Path(__file__).parent / "src/local_wheels.py"))
 
 
 class TestInstall(unittest.TestCase):
+    def test_registry_import_ownership(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            wheels = folder / "wheels"
+            wheels.mkdir()
+            for project, files in [
+                ("app_dist", ["app_dist-1.0.data/purelib/actual/__init__.py",
+                              "second.py", "shared/namespace_only.py"]),
+                ("dep", ["optional/__init__.py", "helper.py"]),
+            ]:
+                dist = f"{project}-1.0.dist-info/"
+                with ZipFile(wheels / f"{project}-1.0-py3-none-any.whl", "w") as archive:
+                    archive.writestr(dist + "METADATA", f"Name: {project}\nVersion: 1.0\n")
+                    archive.writestr(dist + "WHEEL", "Root-Is-Purelib: true\nTag: py3-none-any\n")
+                    for path in files:
+                        archive.writestr(path, "raise RuntimeError('host imported a wheel')")
+            script = Path(__file__).parent / "src/local_wheels.py"
+            subprocess.run([sys.executable, "-I", script, "--registry", wheels,
+                            folder / "sources.zip", "App-Dist[extra]>=1,<2"], check=True)
+            self.assertEqual(json.loads((folder / "sources.json").read_text()), ["actual", "second"])
+            with ZipFile(folder / "sources.zip") as bundled:
+                self.assertIn("optional/__init__.py", bundled.namelist())
+                self.assertIn("actual/__init__.py", bundled.namelist())
+
     def test_dist_info_identity(self):
         version = installer["Version"]("0.3.4")
         with ZipFile(io.BytesIO(), "w") as archive:

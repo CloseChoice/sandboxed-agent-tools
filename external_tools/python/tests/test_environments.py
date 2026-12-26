@@ -47,9 +47,11 @@ def fixture(folder):
     })
 
 
-def write_wheel(folder, project, files):
+def write_wheel(folder, project, files, *, requires=None):
     dist = f"{project}-1.0.dist-info/"
     files[dist + "METADATA"] = f"Metadata-Version: 2.1\nName: {project}\nVersion: 1.0\n"
+    if requires:
+        files[dist + "METADATA"] += f"Requires-Dist: {requires}\n"
     files[dist + "WHEEL"] = "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
     files[dist + "RECORD"] = "".join(name + ",,\n" for name in [*files, dist + "RECORD"])
     with zipfile.ZipFile(folder / f"{project}-1.0-py3-none-any.whl", "w") as archive:
@@ -74,6 +76,45 @@ assert ET.fromstring("<sat/>").tag == "sat"
 for codec in (bz2, lzma):
     assert codec.decompress(codec.compress(b"test")) == b"test"
 """
+
+
+def deferred_imports(invoke, project):
+    wheels = project / "deferred"
+    wheels.mkdir()
+    # The import names deliberately differ from the distribution names.
+    write_wheel(wheels, "helper_dist", {
+        "optional_gui/__init__.py":
+            "from . import partial\n"
+            "import sys\n"
+            "if getattr(sys, 'attempted_gui', False): raise AssertionError('retried import')\n"
+            "sys.attempted_gui = True\n"
+            "import missing_gui_toolkit\n",
+        "optional_gui/partial.py": "VALUE = 1\n",
+        "usable_helper.py": "VALUE = 42\n",
+    })
+    write_wheel(wheels, "app_dist", {"real_app.py": "VALUE = 7\n"}, requires="helper-dist==1.0")
+    args = ["python-venv", "install", "--name", "mixed", "--wheels-dir", wheels]
+    invoke(*args, "app-dist==1.0")
+    invoke("mixed", "-c", """
+import real_app, usable_helper, sys
+assert real_app.VALUE + usable_helper.VALUE == 49
+assert "optional_gui.partial" not in sys.modules
+for _ in range(2):
+    try:
+        import optional_gui
+    except ModuleNotFoundError as e:
+        assert e.name == 'missing_gui_toolkit', e
+    else:
+        raise AssertionError("broken import succeeded")
+""")
+    # Same resolved wheels and name. A cached lenient environment must not
+    # satisfy a new explicit request for the broken distribution.
+    invoke(*args, "app-dist==1.0,helper-dist==1.0", "--replace",
+           expect_error="missing_gui_toolkit")
+    invoke("mixed", "-c", "import real_app; assert real_app.VALUE == 7")
+    write_wheel(wheels, "needs_gui", {"needs_it.py": "import optional_gui\n"},
+                requires="helper-dist==1.0")
+    invoke(*args, "needs-gui==1.0", "--replace", expect_error="missing_gui_toolkit")
 
 
 def install(invoke, project):
@@ -170,6 +211,7 @@ Path("/11/out").write_text("ok")
     assert len(before) == 3, before
     invoke(*args, "--replace")
     assert before == {p.name: p.stat().st_mtime_ns for p in cache.glob("*.wasm")}
+    deferred_imports(invoke, project)
 
 
 if __name__ == "__main__":

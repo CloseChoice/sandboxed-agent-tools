@@ -26,7 +26,7 @@ def native_files():
             for name in sorted(expected)}
 
 
-def stage_component(stage, componentize, output, *, site=None, modules=()):
+def stage_component(stage, componentize, output, *, site=None, modules=(), dependencies=()):
     """Prepare a fresh import root. Only WASI Python executes package imports."""
     source = (ROOT / "app.py").read_text(encoding="utf-8")
     for helper in ("sat_http.py", "sat_posix.py"):
@@ -41,11 +41,11 @@ def stage_component(stage, componentize, output, *, site=None, modules=()):
                 continue
             shutil.copyfile(TARGET / "native" / name, stage / name)
     if site is not None:
-        if not all(name.isascii() and name.isidentifier() for name in modules):
+        if not all(name.isascii() and name.isidentifier() for name in (*modules, *dependencies)):
             raise ValueError("invalid guest import name")
         source += f"""
 import sat_package_resources
-sat_package_resources.preload({list(modules)!r})
+sat_package_resources.preload({list(modules)!r}, {list(dependencies)!r})
 """
     (stage / "app.py").write_text(source, encoding="utf-8")
     return [
@@ -118,8 +118,9 @@ if __name__ == "__main__":
         # environment. The wheel directory is never a host import path.
         exe, root, site, output = map(Path, sys.argv[2:])
         modules = json.loads((ROOT / "modules.json").read_text(encoding="utf-8"))
-        args = stage_component(Path.cwd(), exe, output,
-                               site=site if modules is not None else None, modules=modules)
+        direct, dependencies = modules if modules is not None else ((), ())
+        args = stage_component(Path.cwd(), exe, output, site=site if modules is not None else None,
+                               modules=direct, dependencies=dependencies)
         # Keep the componentizer under the host's original build timeout.
         os.execve(exe, args, component_env(root))
     elif len(sys.argv) == 1:

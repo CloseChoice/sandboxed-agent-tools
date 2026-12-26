@@ -1,4 +1,5 @@
 """Trusted staging step for CPython 3.14 WASI wheels."""
+import json
 import os
 from collections import defaultdict, deque
 from email.parser import BytesParser
@@ -177,23 +178,36 @@ def validate_registry_wheels(wheels):
         metadata(wheel, name, version, native)
 
 
-def bundle_sources(wheels, destination):
+def bundle_sources(wheels, destination, requested):
+    # Distribution names need not match import names. Derive ownership from
+    # actual wheel members, before pip merges the distributions into one site.
+    required = set()
     with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as out:
         for wheel in sorted(wheels.glob("*.whl")):
+            direct = parse_wheel_filename(wheel.name)[0] in requested
             with zipfile.ZipFile(wheel) as archive:
                 for entry in archive.infolist():
                     path = entry.filename
-                    if entry.is_dir() or path.endswith((".so", ".pyc")):
+                    if entry.is_dir() or path.endswith(".pyc"):
                         continue
                     root, _, rest = path.partition("/")
                     if root.endswith(".data"):
                         scheme, _, path = rest.partition("/")
                         if scheme not in {"purelib", "platlib"}:
                             continue
+                    if direct:
+                        root, _, rest = path.partition("/")
+                        if rest == "__init__.py" or rest.startswith("__init__.") and rest.endswith(".so"):
+                            required.add(root)
+                        elif not rest and root.endswith((".py", ".so", ".pyd")):
+                            required.add(root.partition(".")[0])
+                    if path.endswith(".so"):
+                        continue
                     if path in out.NameToInfo:
                         raise ValueError(f"multiple wheels provide {path}")
                     out.writestr(zipfile.ZipInfo(path), archive.read(entry),
                                  compress_type=zipfile.ZIP_DEFLATED)
+    destination.with_suffix(".json").write_text(json.dumps(sorted(required)), encoding="utf-8")
 
 
 def stage(folder, wheels, requested, *, wheel_only=False):
@@ -270,16 +284,18 @@ def stage(folder, wheels, requested, *, wheel_only=False):
             for dep in dependencies[name]:
                 if not dep.marker or dep.marker.evaluate(dict(MARKERS, extra=extra)):
                     needed.append(dep)
+    return set(pins)
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "--wheels-dir":
         folder, wheels, sources = map(Path, sys.argv[2:5])
-        stage(folder, wheels, sys.argv[5:], wheel_only=True)
-    elif len(sys.argv) == 4 and sys.argv[1] == "--registry":
+        requested = stage(folder, wheels, sys.argv[5:], wheel_only=True)
+    elif sys.argv[1] == "--registry":
         wheels, sources = map(Path, sys.argv[2:4])
         validate_registry_wheels(wheels)
+        requested = {canonicalize_name(Requirement(arg).name) for arg in sys.argv[4:]}
     else:
         folder, wheels, sources = map(Path, sys.argv[1:4])
-        stage(folder, wheels, sys.argv[4:])
-    bundle_sources(wheels, sources)
+        requested = stage(folder, wheels, sys.argv[4:])
+    bundle_sources(wheels, sources, requested)

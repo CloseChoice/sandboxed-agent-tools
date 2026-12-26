@@ -385,7 +385,7 @@ fn cache_key(
     let mut normalized = requirements.to_vec();
     normalized.sort();
     let mut hash = Sha256::new();
-    hash.update(b"sat-python-venv-v5;python=3.14;");
+    hash.update(b"sat-python-venv-v6;python=3.14;");
     hash.update(builder_digest);
     hash.update(name.as_bytes());
     hash.update(registry_name.as_bytes());
@@ -494,10 +494,9 @@ pub fn build(
             )
             .env("SAT_WHEEL_EXTRA", registry.extra_index_urls.join("\n"));
         run(&mut download, "local Python package resolution")?;
-        // The resolved filenames normalize both separate and comma-separated pins.
-        normalized_requirements = fs::read_dir(&wheels)?
-            .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
-            .collect::<std::io::Result<_>>()?;
+        // The wheel fingerprint already covers the resolved files. The same
+        // wheels can require different strict imports depending on the roots.
+        normalized_requirements = vec![fs::read_to_string(root.0.join("sources.json"))?];
     } else if !standalone {
         download
             .args([
@@ -557,7 +556,8 @@ pub fn build(
         bundle
             .args(["-I", "-c", include_str!("local_wheels.py"), "--registry"])
             .arg(&wheels)
-            .arg(root.0.join("sources.zip"));
+            .arg(root.0.join("sources.zip"))
+            .args(requirements);
         run(&mut bundle, "validate and bundle registry wheels")?;
     }
 
@@ -604,7 +604,12 @@ pub fn build(
             work.join("sat_package_resources.py"),
             include_str!("python_package_resources.py"),
         )?;
-        Some(modules)
+        let required: std::collections::BTreeSet<String> =
+            serde_json::from_slice(&fs::read(root.0.join("sources.json"))?)?;
+        let (direct, dependencies): (Vec<_>, Vec<_>) = modules
+            .into_iter()
+            .partition(|name| required.contains(name));
+        Some((direct, dependencies))
     };
 
     // Keep host Python isolated from wheel .pth hooks, modules, and native

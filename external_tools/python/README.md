@@ -44,6 +44,18 @@ using the updated SAT binary. Previously generated components retain their
 original loader. Preserve custom sections when moving new components and use
 a SAT runtime with package mount support.
 
+During an environment build, SAT imports the top-level modules of explicitly
+requested wheels first. If one fails, including because it requires a broken
+dependency, the installation fails. SAT then tries the remaining dependency
+modules. If one raises a Python exception, SAT keeps the exception and raises
+it when the program imports that module. Unrelated modules remain usable.
+For example, requesting `oletools` works without Tk. Importing its `easygui`
+dependency still fails. Requesting `easygui` explicitly checks it at build
+time, even when the same wheel set is already cached.
+
+This applies to Python imports. Resolution errors, invalid wheels, native
+link failures and WebAssembly traps still stop the build.
+
 SAT loads Python submodules and PEP 420 namespace portions directly from
 the mounted wheel tree. A namespace-only wheel needs neither an initializer
 nor an import hint. Entry points can import their targets after startup.
