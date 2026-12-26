@@ -182,9 +182,10 @@ def bundle_sources(wheels, destination, requested):
     # Distribution names need not match import names. Derive ownership from
     # actual wheel members, before pip merges the distributions into one site.
     required = set()
+    owners = {}
     with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as out:
         for wheel in sorted(wheels.glob("*.whl")):
-            direct = parse_wheel_filename(wheel.name)[0] in requested
+            project, version, _, _ = parse_wheel_filename(wheel.name)
             with zipfile.ZipFile(wheel) as archive:
                 for entry in archive.infolist():
                     path = entry.filename
@@ -195,18 +196,24 @@ def bundle_sources(wheels, destination, requested):
                         scheme, _, path = rest.partition("/")
                         if scheme not in {"purelib", "platlib"}:
                             continue
-                    if direct:
-                        root, _, rest = path.partition("/")
-                        if rest == "__init__.py" or rest.startswith("__init__.") and rest.endswith(".so"):
-                            required.add(root)
-                        elif not rest and root.endswith((".py", ".so", ".pyd")):
-                            required.add(root.partition(".")[0])
+                    root, _, rest = path.partition("/")
+                    module = None
+                    if rest == "__init__.py" or (rest.startswith("__init__.") and rest.endswith(".so")):
+                        module = root
+                    elif not rest and root.endswith((".py", ".so", ".pyd")):
+                        module = root.partition(".")[0]
+                    if module and module.isascii() and module.isidentifier():
+                        if project in requested:
+                            required.add(module)
+                        else:
+                            owners[module] = f"{project}=={version}"
                     if path.endswith(".so"):
                         continue
                     if path in out.NameToInfo:
                         raise ValueError(f"multiple wheels provide {path}")
                     out.writestr(zipfile.ZipInfo(path), archive.read(entry),
                                  compress_type=zipfile.ZIP_DEFLATED)
+    destination.with_name("owners.json").write_text(json.dumps(owners), encoding="utf-8")
     destination.with_suffix(".json").write_text(json.dumps(sorted(required)), encoding="utf-8")
 
 

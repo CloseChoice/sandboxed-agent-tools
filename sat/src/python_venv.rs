@@ -385,7 +385,7 @@ fn cache_key(
     let mut normalized = requirements.to_vec();
     normalized.sort();
     let mut hash = Sha256::new();
-    hash.update(b"sat-python-venv-v6;python=3.14;");
+    hash.update(b"sat-python-venv-v7;python=3.14;");
     hash.update(builder_digest);
     hash.update(name.as_bytes());
     hash.update(registry_name.as_bytes());
@@ -406,6 +406,86 @@ fn cache_key(
         hash.update(b"local-python-packages-v1");
     }
     format!("{:x}", hash.finalize())
+}
+
+const IMPORT_WARNINGS: &str = "sat.python.import-warnings.v1";
+const REPORT_LIMIT: usize = 1024 * 1024;
+type ImportErrors = std::collections::BTreeMap<String, String>;
+
+// Keep diagnostics with the exact cached component. The guest can replace
+// paths inside /0, so only read the original descriptor held by the host.
+fn save_import_warnings(bytes: &mut Vec<u8>, report: fs::File, owners: &Path) -> Result<()> {
+    use std::io::Read;
+    use wasm_encoder::Encode;
+
+    let mut data = Vec::new();
+    report
+        .take(REPORT_LIMIT as u64 + 1)
+        .read_to_end(&mut data)?;
+    let errors = serde_json::from_slice::<ImportErrors>(&data).ok();
+    let mut messages = Vec::new();
+    if let Some(errors) = errors.filter(|_| data.len() <= REPORT_LIMIT) {
+        if errors.is_empty() {
+            return Ok(());
+        }
+        let owners: ImportErrors = serde_json::from_slice(&fs::read(owners)?)?;
+        for (module, reason) in errors {
+            let label = match owners.get(&module) {
+                Some(dist) => format!("{module} ({dist})"),
+                None => module,
+            };
+            messages.push(format!("could not import {label}: {reason}"));
+        }
+    } else {
+        messages.push("dependency import report was invalid or too large".to_owned());
+    }
+    let encoded = serde_json::to_vec(&messages)?;
+    bytes.push(0);
+    wasm_encoder::CustomSection {
+        name: IMPORT_WARNINGS.into(),
+        data: encoded.as_slice().into(),
+    }
+    .encode(bytes);
+    Ok(())
+}
+
+fn warning_lines(bytes: &[u8]) -> Result<Vec<String>> {
+    let Some(data) = crate::package_fs::custom_section(bytes, IMPORT_WARNINGS)? else {
+        return Ok(Vec::new());
+    };
+    ensure!(data.len() <= 2 * REPORT_LIMIT, "import report too large");
+    let messages: Vec<String> = serde_json::from_slice(data)?;
+    let mut lines = Vec::new();
+    for message in messages.iter().take(100) {
+        // Exception text is guest-controlled. Do not emit terminal commands,
+        // new log lines or bidirectional formatting controls.
+        let mut line = String::new();
+        for ch in message.chars().take(1200) {
+            match ch {
+                '\'' | '"' | '\\' => line.push(ch),
+                _ => line.extend(ch.escape_debug()),
+            }
+        }
+        lines.push(line);
+    }
+    if messages.len() > lines.len() {
+        lines.push(format!(
+            "{} more import warnings omitted",
+            messages.len() - lines.len()
+        ));
+    }
+    Ok(lines)
+}
+
+pub fn warn_deferred_imports(bytes: &[u8]) {
+    match warning_lines(bytes) {
+        Ok(lines) => {
+            for line in lines {
+                eprintln!("warning: {line}");
+            }
+        }
+        Err(_) => eprintln!("warning: could not read dependency import diagnostics"),
+    }
 }
 
 pub fn build(
@@ -621,6 +701,11 @@ pub fn build(
         fs::write(file, bytes)?;
     }
     fs::write(template.join("modules.json"), serde_json::to_vec(&modules)?)?;
+    let report = if standalone {
+        None
+    } else {
+        Some(fs::File::create_new(work.join(".sat-imports.json"))?)
+    };
     let raw = root.0.join("python.raw.wasm");
     let mut command = Command::new(python());
     clean_bootstrap_env(&mut command);
@@ -635,7 +720,8 @@ pub fn build(
         .arg(&raw);
     run(&mut command, "WASI Python componentization")?;
     let mut bytes = fs::read(raw)?;
-    if !standalone {
+    if let Some(report) = report {
+        save_import_warnings(&mut bytes, report, &root.0.join("owners.json"))?;
         crate::package_fs::append(&mut bytes, &fs::read(root.0.join("sources.zip"))?)?;
     }
     crate::runtime::LoadedTool::load_with_cache(&bytes, metadata.clone(), Some(&compilation_cache))
@@ -649,6 +735,26 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_import_warnings_are_single_line_and_use_the_original_file() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("report");
+        let owners = home.path().join("owners");
+        fs::write(&owners, r#"{"gui":"helper==1.0"}"#)?;
+        fs::write(&path, r#"{"gui":"ModuleNotFoundError: 'tk'\n\u001b[31m"}"#)?;
+        let report = fs::File::open(&path)?;
+        fs::rename(&path, home.path().join("old"))?;
+        fs::write(&path, r#"{"replaced":"bad"}"#)?;
+        let mut bytes = b"\0asm\x0d\0\x01\0".to_vec();
+        assert!(warning_lines(&bytes)?.is_empty());
+        save_import_warnings(&mut bytes, report, &owners)?;
+        let lines = warning_lines(&bytes)?;
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("gui (helper==1.0): ModuleNotFoundError: 'tk'"));
+        assert!(!lines[0].chars().any(char::is_control));
+        Ok(())
+    }
 
     #[test]
     fn namespace_only_wheels_do_not_need_preload_hints() -> Result<()> {

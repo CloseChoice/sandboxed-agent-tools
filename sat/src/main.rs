@@ -95,6 +95,7 @@ async fn run() -> Result<()> {
             )?;
             registry::register_generated(&bytes, &metadata, replace, &home, &cwd)?;
             println!("Installed {} {}", metadata.name, metadata.version);
+            python_venv::warn_deferred_imports(&bytes);
         }
         Action::PythonVenv {
             command: PythonVenvAction::Remove { name },

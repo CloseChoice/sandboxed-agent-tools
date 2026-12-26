@@ -53,6 +53,13 @@ For example, requesting `oletools` works without Tk. Importing its `easygui`
 dependency still fails. Requesting `easygui` explicitly checks it at build
 time, even when the same wheel set is already cached.
 
+After a successful installation, SAT prints a warning on stderr for each
+dependency module that failed to import, including when reusing the cached
+component. It identifies the distribution and version when available,
+shows the underlying error and flags a different final exception from a
+fallback. The installation still exits successfully. SAT limits diagnostic
+output to 100 warnings and reports how many more were omitted.
+
 This applies to Python imports. Resolution errors, invalid wheels, native
 link failures and WebAssembly traps still stop the build.
 

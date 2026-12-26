@@ -69,7 +69,7 @@ def check(sat, install=None):
             env = dict(os.environ, SAT_HOME=str(project / "registry"), SAT_BINARY=str(sat))
             prefix = [sys.executable, str(LOGGER), "--"] if LOGGER.exists() else [str(sat)]
 
-            def invoke(*args, data=b"", expect_error=None):
+            def invoke(*args, data=b"", expect_error=None, stderr=False):
                 result = subprocess.run([*prefix, *map(str, args)], cwd=project, env=env,
                                         input=data, capture_output=True, timeout=240)
                 if expect_error is not None:
@@ -77,7 +77,7 @@ def check(sat, install=None):
                         args, result.stdout, result.stderr)
                     return
                 assert result.returncode == 0, (args, result.stdout, result.stderr)
-                return result.stdout.decode()
+                return (result.stderr if stderr else result.stdout).decode()
 
             if install is None:
                 invoke("register", ROOT / "dist/python.tar", data=b"[]\n" * 5 + b"unset\n")

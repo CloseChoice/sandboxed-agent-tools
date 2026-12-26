@@ -94,7 +94,18 @@ def deferred_imports(invoke, project):
     })
     write_wheel(wheels, "app_dist", {"real_app.py": "VALUE = 7\n"}, requires="helper-dist==1.0")
     args = ["python-venv", "install", "--name", "mixed", "--wheels-dir", wheels]
-    invoke(*args, "app-dist==1.0")
+    warning = ("warning: could not import optional_gui (helper-dist==1.0): "
+               "ModuleNotFoundError: No module named 'missing_gui_toolkit'")
+    cache = project / "registry/.cache/python-venv"
+    for flags in [(), ("--replace",)]:
+        diagnostics = invoke(*args, "app-dist==1.0", *flags, stderr=True)
+        assert diagnostics.count(warning) == 1, diagnostics
+        assert "could not import usable_helper" not in diagnostics
+        builds = {p.name: p.stat().st_mtime_ns for p in cache.glob("*.wasm")}
+        if not flags:
+            first = builds
+        else:
+            assert first and first == builds, "expected cached environment"
     invoke("mixed", "-c", """
 import real_app, usable_helper, sys
 assert real_app.VALUE + usable_helper.VALUE == 49
@@ -122,8 +133,9 @@ def install(invoke, project):
     invoke("base", "-c", PROFILE + "assert not hasattr(sys, '_test_hook')\n")
     folder = project / "wheels"
     fixture(folder)
-    invoke("python-venv", "install", "namespace-check==1.0", "--name", "plugins",
-           "--wheels-dir", folder)
+    diagnostics = invoke("python-venv", "install", "namespace-check==1.0", "--name", "plugins",
+                         "--wheels-dir", folder, stderr=True)
+    assert "warning: could not import" not in diagnostics, diagnostics
     invoke("plugins", "-c", """
 import sys
 from importlib.metadata import entry_points

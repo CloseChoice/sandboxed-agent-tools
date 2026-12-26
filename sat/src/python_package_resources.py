@@ -17,6 +17,31 @@ class _DeferredImports:
     def __init__(self):
         self.errors = {}
 
+    def report(self, stream):
+        import json
+
+        errors = {}
+        for module, exc in self.errors.items():
+            # Some libraries mask a missing dependency with a second error
+            # while trying a fallback. Include the chain, bounded even for cycles.
+            chain = []
+            for _ in range(4):
+                if exc is None:
+                    break
+                try:
+                    detail = str(exc)[:240]
+                except Exception:
+                    detail = "<unprintable exception>"
+                chain.append(f"{type(exc).__name__}: {detail}")
+                if exc.__cause__ is not None:
+                    exc = exc.__cause__
+                else:
+                    exc = None if exc.__suppress_context__ else exc.__context__
+            errors[module] = chain[-1]
+            if chain[0] != chain[-1]:
+                errors[module] += f" (final error: {chain[0]})"
+        json.dump(errors, stream)
+
     def find_spec(self, fullname, path=None, target=None):
         error = self.errors.get(fullname)
         if error is not None:
@@ -49,6 +74,7 @@ def preload(names, dependencies):
         return original(loader, data, path, _optimize=_optimize)
 
     machinery.SourceFileLoader.source_to_code = source_to_code
+    report = open("/0/.sat-imports.json", "w", encoding="utf-8")
     try:
         for path in list(sys.path):
             if path and os.path.isdir(path):
@@ -75,7 +101,9 @@ def preload(names, dependencies):
                 deferred.errors[name] = exc.with_traceback(None)
                 if len(deferred.errors) == 1:
                     sys.meta_path.insert(0, deferred)
+        deferred.report(report)
     finally:
+        report.close()
         machinery.SourceFileLoader.source_to_code = original
         initializing = False
     install()

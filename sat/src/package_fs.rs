@@ -40,19 +40,25 @@ pub(crate) fn append(component: &mut Vec<u8>, archive: &[u8]) -> Result<()> {
 // The component has already passed Wasmtime validation. Skip nested components
 // and core modules by length; their private sections do not define our mounts.
 pub(crate) fn load(component: &[u8]) -> Result<Option<Packages>> {
+    custom_section(component, SECTION)?
+        .map(Packages::new)
+        .transpose()
+}
+
+pub(crate) fn custom_section<'a>(component: &'a [u8], name: &str) -> Result<Option<&'a [u8]>> {
     let mut reader = wasmparser::BinaryReader::new(&component[8..], 8);
-    let mut archive = None;
+    let mut found = None;
     while !reader.eof() {
         let id = reader.read_u8()?;
         let mut section = reader.read_reader()?;
-        if id == 0 && section.read_string()? == SECTION {
-            ensure!(archive.is_none(), "multiple package archives");
-            archive = Some(
+        if id == 0 && section.read_string()? == name {
+            ensure!(found.is_none(), "multiple {name} sections");
+            found = Some(
                 &component[section.original_position() as usize..section.range().end as usize],
             );
         }
     }
-    archive.map(Packages::new).transpose()
+    Ok(found)
 }
 
 pub(crate) struct Packages {

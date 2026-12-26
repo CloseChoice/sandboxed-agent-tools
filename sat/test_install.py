@@ -37,6 +37,8 @@ class TestInstall(unittest.TestCase):
             subprocess.run([sys.executable, "-I", script, "--registry", wheels,
                             folder / "sources.zip", "App-Dist[extra]>=1,<2"], check=True)
             self.assertEqual(json.loads((folder / "sources.json").read_text()), ["actual", "second"])
+            self.assertEqual(json.loads((folder / "owners.json").read_text()),
+                             {"optional": "dep==1.0", "helper": "dep==1.0"})
             with ZipFile(folder / "sources.zip") as bundled:
                 self.assertIn("optional/__init__.py", bundled.namelist())
                 self.assertIn("actual/__init__.py", bundled.namelist())
