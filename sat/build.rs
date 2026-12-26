@@ -52,6 +52,7 @@ fn python_inputs(out: &Path) {
         root.join("build.py"),
         root.join("native_app.py"),
         root.join("sat_http.py"),
+        root.join("sat_posix.py"),
         root.join("wit/world.wit"),
     ];
     let deps = root.join("wit/deps");

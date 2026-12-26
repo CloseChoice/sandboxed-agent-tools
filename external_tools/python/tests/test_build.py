@@ -53,6 +53,7 @@ class BuildCacheTests(unittest.TestCase):
             (target / "builder/Scripts").mkdir()
             (target / "builder/Scripts/python.exe").touch()
             (root / "wit").mkdir()
+            (root / "sat_posix.py").write_text("# guest id")
             (root / "app.py").write_text("# wrapper one\n")
             (root / "sat_http.py").write_text("# transport one\n")
             (root / "build.py").write_text("# builder\n")
@@ -100,7 +101,7 @@ class BuildCacheTests(unittest.TestCase):
                 (root / "native_app.py").write_text("# native wrapper")
                 native = target / "native"
                 native.mkdir()
-                for mod in ("_bz2", "_lzma", "_ssl", "mmap"):
+                for mod in ("_bz2", "_lzma", "_ssl", "mmap", "_ctypes", "fcntl", "_multiprocessing", "_hashlib"):
                     (native / f"{mod}.cpython-314-wasm32-wasi.so").touch()
                 (native / "ssl.py").write_text("# original")
                 build.build()

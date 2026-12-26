@@ -385,7 +385,7 @@ fn cache_key(
     let mut normalized = requirements.to_vec();
     normalized.sort();
     let mut hash = Sha256::new();
-    hash.update(b"sat-python-venv-v4;python=3.14;");
+    hash.update(b"sat-python-venv-v5;python=3.14;");
     hash.update(builder_digest);
     hash.update(name.as_bytes());
     hash.update(registry_name.as_bytes());
@@ -486,7 +486,7 @@ pub fn build(
         download
             .arg(folder)
             .arg(&wheels)
-            .arg(work.join("sources.zip"))
+            .arg(root.0.join("sources.zip"))
             .args(requirements)
             .env(
                 "SAT_WHEEL_INDEX",
@@ -557,7 +557,7 @@ pub fn build(
         bundle
             .args(["-I", "-c", include_str!("local_wheels.py"), "--registry"])
             .arg(&wheels)
-            .arg(work.join("sources.zip"));
+            .arg(root.0.join("sources.zip"));
         run(&mut bundle, "validate and bundle registry wheels")?;
     }
 
@@ -594,6 +594,7 @@ pub fn build(
             install.arg(entry?.path());
         }
         run(&mut install, "Python wheel installation")?;
+        crate::extension_scope::isolate(&site)?;
         let modules = import_names(&site)?;
         ensure!(
             !modules.is_empty() || has_lazy_python(&site)?,
@@ -630,7 +631,7 @@ pub fn build(
     run(&mut command, "WASI Python componentization")?;
     let mut bytes = fs::read(raw)?;
     if !standalone {
-        crate::package_fs::append(&mut bytes, &fs::read(work.join("sources.zip"))?)?;
+        crate::package_fs::append(&mut bytes, &fs::read(root.0.join("sources.zip"))?)?;
     }
     crate::runtime::LoadedTool::load_with_cache(&bytes, metadata.clone(), Some(&compilation_cache))
         .context("generated Python component failed SAT validation")?;

@@ -7,3 +7,11 @@ Build against single-threaded OpenSSL on a single-threaded WASI target.
 +#if !defined(OPENSSL_THREADS) && !(defined(__wasi__) && !defined(__wasm_atomics__))
  #  error "OPENSSL_THREADS is not defined, Python requires thread-safe OpenSSL"
  #endif
+
+--- a/Modules/_hashopenssl.c
++++ b/Modules/_hashopenssl.c
+@@ -41,3 +41,3 @@
+-#ifndef OPENSSL_THREADS
++#if !defined(OPENSSL_THREADS) && !(defined(__wasi__) && !defined(__wasm_atomics__))
+ #  error "OPENSSL_THREADS is not defined, Python requires thread-safe OpenSSL"
+ #endif

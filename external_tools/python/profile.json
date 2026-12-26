@@ -5,6 +5,10 @@
     "_ssl.cpython-314-wasm32-wasi.so",
     "_bz2.cpython-314-wasm32-wasi.so",
     "_lzma.cpython-314-wasm32-wasi.so",
-    "mmap.cpython-314-wasm32-wasi.so"
+    "mmap.cpython-314-wasm32-wasi.so",
+    "_ctypes.cpython-314-wasm32-wasi.so",
+    "fcntl.cpython-314-wasm32-wasi.so",
+    "_multiprocessing.cpython-314-wasm32-wasi.so",
+    "_hashlib.cpython-314-wasm32-wasi.so"
   ]
 }

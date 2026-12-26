@@ -12,6 +12,15 @@ def fixture(folder):
             "import sys, ssl, mmap, xml.etree.ElementTree\n"
             "assert sys.platform == 'wasi'\n"
             "BUILD_PATH = __file__\n"
+            "import socket\n"
+            "try:\n"
+            "    socket.getaddrinfo('snapshot.invalid', 443)\n"
+            "except PermissionError:\n"
+            "    pass\n"
+            "else:\n"
+            "    raise AssertionError('snapshot DNS probe reached WASI')\n"
+            "from pathlib import Path\n"
+            "assert not Path('/0/sources.zip').exists()\n"
             "from . import late\n"
         ),
         "profile_check/late.py": "VALUE = 42\ndef nested(): return lambda: 42\n",
@@ -19,7 +28,15 @@ def fixture(folder):
         "profile_check/subdir/blob.bin": bytes(range(256)) * 300,
         "sat_namespace/nested/late.py": "VALUE = 51\n",
         "profile_check/data.txt": "embedded",
-        "profile_check.pth": "import sys; sys._test_hook = sys.platform\n",
+        "profile_check.pth": "import socket_probe\n",
+        "socket_probe.py": (
+            "import socket, sys\n"
+            "try:\n"
+            "    socket.socket(socket.AF_INET6, socket.SOCK_STREAM)\n"
+            "except PermissionError as exc:\n"
+            "    assert 'snapshot' in str(exc)\n"
+            "    sys._test_hook = sys.platform\n"
+        ),
     }
     folder.mkdir()
     write_wheel(folder, "profile_check", files)
@@ -45,6 +62,11 @@ import bz2, lzma, mmap, ssl, sys, os, xml.etree.ElementTree as ET
 assert sys.platform == "wasi"
 assert os.getenv("HOME") == "/home/sat"
 assert ssl.OPENSSL_VERSION
+import ctypes, fcntl, _hashlib, _multiprocessing, timeit, secrets, webbrowser
+import colorsys, logging.config, plistlib, string.templatelib, wsgiref.handlers
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+assert os.geteuid() == 1000
+assert ctypes.c_int(27).value == 27
 from email.policy import HTTP
 from zoneinfo import ZoneInfo
 assert HTTP.linesep == chr(13) + chr(10)
@@ -74,6 +96,15 @@ assert probe.load()() == 123
     assert "ok" in invoke("python", "-c", PROFILE + """
 import profile_check, importlib.resources, importlib.metadata, pkgutil
 from pathlib import Path
+# A stale WASI network resource traps the guest on the first lookup.
+import socket
+for _ in range(2):
+    try:
+        socket.getaddrinfo("after.invalid", 443)
+    except socket.gaierror:
+        pass
+    else:
+        raise AssertionError("ungranted DNS lookup succeeded")
 assert profile_check.late.VALUE == 42
 assert profile_check.late.nested().__code__.co_filename == profile_check.late.__file__
 from sat_namespace.other import plugin

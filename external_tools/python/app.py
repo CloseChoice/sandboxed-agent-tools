@@ -10,6 +10,19 @@ import argparse
 # Wheel submodules may import these after the builder unmounts the stdlib.
 import asyncio
 import contextvars
+import colorsys
+import concurrent.futures.thread
+import email.mime.application
+import logging.config
+import plistlib
+import secrets
+import string.templatelib
+import timeit
+import unittest.async_case
+import webbrowser
+import wsgiref.handlers
+import wsgiref.simple_server
+import wsgiref.validate
 import email.generator
 import email.policy
 import email.mime.multipart
@@ -39,6 +52,8 @@ import os
 
 os.environ["HOME"] = "/home/sat"
 
+
+import sat_posix
 import pathlib
 import pickle
 import pickletools

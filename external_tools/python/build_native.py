@@ -77,6 +77,40 @@ def build_ssl(work, sources, sdk, jobs, src, extension):
               *(syslib / f"libwasi-emulated-{lib}.a"
                 for lib in ("signal", "mman", "getpid", "process-clocks")))
 
+    extension("_hashlib", *flags, f"-I{openssl}/include", src / "Modules/_hashopenssl.c",
+              openssl / "libcrypto.a",
+              *(syslib / f"libwasi-emulated-{lib}.a"
+                for lib in ("signal", "mman", "getpid", "process-clocks")))
+
+
+def build_compat(work, src, extension):
+    # Reuse the bounded WASI calling convention from the SAT ctypes recipe.
+    support = ROOT / "wasi"
+    with (work / "signatures.h").open("wb") as stream:
+        subprocess.run([sys.executable, "-I", support / "signatures.py"], stdout=stream, check=True)
+    extension("_ctypes", f"-I{work}", f"-I{support}", "-DPy_BUILD_CORE_MODULE",
+              "-DHAVE_FFI_PREP_CIF_VAR=1", "-DHAVE_FFI_PREP_CLOSURE_LOC=1",
+              "-DHAVE_FFI_CLOSURE_ALLOC=1", "-Ddlopen=sat_dlopen", "-Ddlsym=sat_dlsym",
+              "-Ddlclose=sat_dlclose", "-Ddlerror=sat_dlerror", support / "ffi.c", support / "dl.c",
+              *(src / "Modules/_ctypes" / (f + ".c")
+                for f in ("_ctypes", "callbacks", "callproc", "cfield", "stgdict")))
+    extension("_multiprocessing", "-DPOSIX_SEMAPHORES_NOT_ENABLED",
+              src / "Modules/_multiprocessing/multiprocessing.c")
+    extension("fcntl", "-DHAVE_FLOCK", "-include", support / "locks.h", src / "Modules/fcntlmodule.c")
+
+
+def extension_builder(sdk, src, prefix, out):
+    def extension(name, *args):
+        subprocess.run([
+            sdk / "bin/wasm32-wasip2-clang", "-O2", "-fPIC", "-shared",
+            "-Wl,--unresolved-symbols=import-dynamic", f"-I{src}/Include", f"-I{src}/Include/internal",
+            f"-I{prefix}/include/python3.14",
+            f"-Wl,--no-entry,--no-export-dynamic,--export=PyInit_{name}",
+            *args, "-o", out / (name + SUFFIX),
+        ], check=True)
+
+    return extension
+
 
 def build(work, sdk, jobs, sources):
     src = prepare_cpython(work, sources, sdk)
@@ -84,15 +118,8 @@ def build(work, sdk, jobs, sources):
     out.mkdir()
     shutil.copyfile(src / "Lib/ssl.py", out / "ssl.py")
 
-    def extension(name, *args):
-        subprocess.run([
-            sdk / "bin/wasm32-wasip2-clang", "-O2", "-fPIC", "-shared",
-            "-Wl,--unresolved-symbols=import-dynamic", f"-I{src}/Include", f"-I{src}/Include/internal",
-            f"-I{work}/prefix/include/python3.14",
-            f"-Wl,--no-entry,--no-export-dynamic,--export=PyInit_{name}",
-            *args, "-o", out / (name + SUFFIX),
-        ], check=True)
-
+    extension = extension_builder(sdk, src, work / "prefix", out)
+    build_compat(work, src, extension)
     build_ssl(work, sources, sdk, jobs, src, extension)
     extension("mmap", "-DPy_BUILD_CORE_MODULE", "-D_WASI_EMULATED_MMAN",
               src / "Modules/mmapmodule.c", "-lwasi-emulated-mman")

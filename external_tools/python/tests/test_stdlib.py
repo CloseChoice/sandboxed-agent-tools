@@ -188,6 +188,39 @@ print('stdlib passed')
         if require_native or run("import sys; print('_bz2' in sys.modules)").strip() == "True":
             assert "native passed" in run(f'''
 import bz2, lzma, mmap, ssl
+import ctypes, ctypes.util, errno, fcntl, hashlib, os, _hashlib, _multiprocessing
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+assert os.getuid() == os.geteuid() == os.getgid() == os.getegid() == 1000
+assert ctypes.pointer(ctypes.c_int(42)).contents.value == 42
+ctypes.pythonapi.Py_GetVersion.restype = ctypes.c_char_p
+assert ctypes.pythonapi.Py_GetVersion().startswith(b"3.14")
+try:
+    ctypes.CDLL("libc.so")
+except OSError:
+    pass
+else:
+    raise AssertionError("host library loaded")
+import pwd, grp, termios, pty, resource, multiprocessing.pool
+assert pwd.getpwuid(os.getuid()).pw_dir == "/home/sat"
+assert grp.getgrnam("sat").gr_gid == os.getgid()
+assert len(pwd.getpwall()) == len(grp.getgrall()) == 1
+for action in (lambda: termios.tcgetattr(0), pty.openpty,
+               lambda: resource.getrlimit(resource.RLIMIT_NOFILE)):
+    try:
+        action()
+    except OSError as exc:
+        assert exc.errno in (errno.ENOSYS, errno.ENOTTY)
+    else:
+        raise AssertionError("unexpected host capability")
+assert _hashlib.pbkdf2_hmac("sha1", b"password", b"salt", 1).hex() == "0c60c80f961f0e71f3a9b524af6012062fe037a6"
+with open({str(source)!r}, "rb") as stream:
+    assert isinstance(fcntl.fcntl(stream, fcntl.F_GETFL), int)
+    try:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        assert exc.errno == errno.ENOSYS
+    else:
+        raise AssertionError("WASI cannot promise an exclusive file lock")
 data = b"round trip" * 100
 for codec in (bz2, lzma):
     assert codec.decompress(codec.compress(data)) == data

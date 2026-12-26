@@ -17,6 +17,18 @@ def preload(names):
     import os
     import site
 
+    # A WASI network handle belongs to a single store. Even a failed
+    # bind (e.g. urllib3 probing IPv6) can leave one cached in libc.
+    # Refuse Python probes before they enter libc during initialization.
+    # Runtime capabilities continue to be enforced by the host.
+    import errno
+    initializing = True
+
+    def snapshot_guard(event, args):
+        if initializing and event.startswith("socket."):
+            raise PermissionError(errno.EACCES, "network unavailable during Python snapshot")
+
+    sys.addaudithook(snapshot_guard)
     original = machinery.SourceFileLoader.source_to_code
 
     def source_to_code(loader, data, path, *, _optimize=-1):
@@ -33,6 +45,7 @@ def preload(names):
             importlib.import_module(name)
     finally:
         machinery.SourceFileLoader.source_to_code = original
+        initializing = False
     install()
 
 

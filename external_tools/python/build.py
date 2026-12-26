@@ -29,7 +29,8 @@ def native_files():
 def stage_component(stage, componentize, output, *, site=None, modules=()):
     """Prepare a fresh import root. Only WASI Python executes package imports."""
     source = (ROOT / "app.py").read_text(encoding="utf-8")
-    shutil.copyfile(ROOT / "sat_http.py", stage / "sat_http.py")
+    for helper in ("sat_http.py", "sat_posix.py"):
+        shutil.copyfile(ROOT / helper, stage / helper)
     extensions = native_files()
     if extensions:
         shutil.copyfile(ROOT / "native_app.py", stage / "native_app.py")
@@ -81,7 +82,7 @@ def build():
         "host_python": subprocess.check_output([str(python), "--version"], text=True).strip(),
         "sources": {str(path.relative_to(ROOT)): path.read_text()
                     for path in [ROOT / "app.py", ROOT / "sat_http.py", ROOT / "build.py",
-                                 ROOT / "native_app.py",
+                                 ROOT / "native_app.py", ROOT / "sat_posix.py",
                                  *sorted((ROOT / "wit").rglob("*"))]
                     if path.is_file()},
     }
