@@ -146,6 +146,8 @@ assert probe.load()() == 123
     args = ["python-venv", "install", "profile-check==1.0", "namespace-check==1.0", "--name", "python",
             "--wheels-dir", folder]
     invoke(*args)
+    probe = Path(__file__).with_name("guest_stdlib.py").read_text()
+    assert "stdlib and waits passed" in invoke("python", "-c", probe)
     assert "ok" in invoke("python", "-c", PROFILE + """
 import profile_check, importlib.resources, importlib.metadata, pkgutil
 from pathlib import Path
@@ -208,7 +210,7 @@ print("ok")
 with open("/large", "rb", buffering=0) as raw:
     assert len(raw.read(262144)) == 262144
 """, "--", "--read", f"{big}::/large")
-    for mount in ["/sat-packages", "/1/profile_check"]:
+    for mount in ["/sat-packages", "/1/profile_check", "/python", "/python/email"]:
         invoke("python", "-c", "pass", "--", "--write", f"{folder}::{mount}",
                expect_error="overlaps the read-only package mount")
     invoke("python", "-c", """

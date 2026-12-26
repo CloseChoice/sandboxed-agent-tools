@@ -1,9 +1,13 @@
 """Guest-only POSIX compatibility for the single-user, headless WASI runtime."""
+import _thread
 from collections import namedtuple
 import errno
 from importlib.machinery import ModuleSpec
 import os
+import queue
 import sys
+import threading
+import time
 from types import ModuleType
 
 
@@ -61,4 +65,53 @@ _module("tty", tcgetattr=_no_tty, tcsetattr=_no_tty, setraw=_no_tty, setcbreak=_
 _module("pty", STDIN_FILENO=0, STDOUT_FILENO=1, STDERR_FILENO=2, CHILD=0,
         openpty=_unsupported, fork=_unsupported, spawn=_unsupported)
 _module("resource", error=OSError, RLIMIT_NOFILE=7, RLIM_INFINITY=-1,
+        getpagesize=lambda: os.sysconf("SC_PAGE_SIZE"),
         getrlimit=_unsupported, setrlimit=_unsupported, getrusage=_unsupported)
+
+
+# Both supported WASI libcs have broken timed condition waits. A held
+# primitive lock cannot change owners while the only thread sleeps.
+_native_lock = _thread.allocate_lock
+
+
+class Lock:
+    __slots__ = ("_lock", "__weakref__")
+
+    def __init__(self):
+        self._lock = _native_lock()
+
+    def acquire(self, blocking=True, timeout=-1):
+        if not self._lock.locked() or not blocking:
+            return self._lock.acquire(blocking, timeout)
+        # Reuse CPython's argument checks (including NaN and TIMEOUT_MAX)
+        # on an uncontended lock, without entering the libc wait path.
+        _native_lock().acquire(blocking, timeout)
+        if timeout == -1:
+            raise RuntimeError("indefinite lock wait on the only WASI thread")
+        if timeout:
+            time.sleep(timeout)
+        return False
+
+    def locked(self):
+        return self._lock.locked()
+
+    def release(self):
+        self._lock.release()
+
+    def _at_fork_reinit(self):
+        self._lock = _native_lock()
+
+    __enter__ = acquire
+    acquire_lock = acquire
+    locked_lock = locked
+    release_lock = release
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+threading.Lock = threading._allocate_lock = threading._LockType = Lock
+_thread.allocate_lock = _thread.LockType = Lock
+# CPython's C SimpleQueue bypasses threading.Condition. Use the stdlib's
+# semaphore-backed implementation to share the same timeout handling.
+queue.SimpleQueue = queue._PySimpleQueue

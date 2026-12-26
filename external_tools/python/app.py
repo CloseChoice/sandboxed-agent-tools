@@ -1,134 +1,50 @@
 """CPython runs inside Wasm. Output capture is presentation, not the sandbox."""
 import contextlib
 import io
-import traceback
-
-# componentize-py snapshots imports at build time. The portable stdlib profile
-# is exercised through WASI in tests/test_stdlib.py and tests/test_xml.py
-# because some modules load their dependencies lazily.
-import argparse
-# Wheel submodules may import these after the builder unmounts the stdlib.
-import asyncio
-import contextvars
-import colorsys
-import concurrent.futures.thread
-import email.mime.application
-import logging.config
-import plistlib
-import secrets
-import string.templatelib
-import timeit
-import unittest.async_case
-import webbrowser
-import wsgiref.handlers
-import wsgiref.simple_server
-import wsgiref.validate
-import email.generator
-import email.policy
-import email.mime.multipart
-import email.mime.text
-import logging.handlers
-import platform
-import zoneinfo
-import collections
-import configparser
-import csv
-import datetime
-import decimal
-import difflib
-import doctest
-import filecmp
-import fractions
-import functools
-import hashlib
-import heapq
-import html.parser
-import importlib.abc
-import importlib.util
-import itertools
-import json
-import math
 import os
-
-os.environ["HOME"] = "/home/sat"
-
-
-import sat_posix
-import pathlib
-import pickle
-import pickletools
-import pkgutil
-import random
-import re
 import runpy
-import shlex
-import shutil
-import socket
-import sqlite3
-import statistics
 import sys
 import sysconfig
-import tarfile
-import tomllib
+import traceback
 import types
-import unittest
-import unittest._log
-import unittest.mock
-import uuid
 import zipfile
 
-# XML parsers and lazy DOM/SAX drivers must be reachable in the snapshot too.
-import xml.etree.ElementTree
-import xml.etree.ElementInclude
-import xml.etree.cElementTree
-import xml.dom.minidom
-import xml.dom.expatbuilder
-import xml.dom.pulldom
-import xml.dom.xmlbuilder
-import xml.sax
-import xml.sax.expatreader
-import xml.parsers.expat
-# urllib loads this lazily for XML file-URI references.
-import mimetypes
+os.environ["HOME"] = "/home/sat"
+import sat_posix
 
-# Lazy dependencies used by the profile's supported operations.
-import _ast_unparse
-import _strptime
-import encodings.cp437
-import encodings.ascii
-import encodings.latin_1
-import encodings.raw_unicode_escape
-import encodings.unicode_escape
-import encodings.utf_8_sig
-import encodings.utf_16
-import encodings.utf_16_be
-import encodings.utf_16_le
-import gzip
-import http.server
-import locale
-
-# Load CPython's target-specific configuration before the snapshot drops
-# access to the build-time standard library.
 sysconfig.get_config_vars()
 
-import encodings.idna
+
+# Capture the componentizer's own WASI distribution, never the build host's
+# Python. FileFinder can then use its original paths for late imports, package
+# data and source inspection. Do this before executing any wheel startup code.
+def _archive_stdlib():
+    def fail(error):
+        raise error
+
+    root = "/python"
+    with zipfile.ZipFile("/0/.sat-stdlib.zip", "w") as archive:
+        for directory, dirs, files in os.walk(root, onerror=fail):
+            dirs[:] = sorted(d for d in dirs if d not in ("__pycache__", "site-packages"))
+            for name in sorted(files):
+                if name.endswith((".pyc", ".pyo", ".so", ".a")):
+                    continue
+                path = os.path.join(directory, name)
+                with open(path, "rb") as source:
+                    info = zipfile.ZipInfo(os.path.relpath(path, root))
+                    archive.writestr(info, source.read(), zipfile.ZIP_DEFLATED, compresslevel=1)
+        if "threading.py" not in archive.NameToInfo:
+            raise RuntimeError("missing WASI standard library in /python")
+
+
+sys.dont_write_bytecode = True
+_archive_stdlib()
+
 import sat_http
 sat_http.install()
 
 import wit_world
 from componentize_py_types import Err
-
-
-# runpy cannot reopen stdlib sources after componentization. Save the actual
-# CLI code while the files are available, without executing unittest's CLI.
-def _entrypoint(name):
-    spec = importlib.util.find_spec(name)
-    return spec, spec.loader.get_code(name)
-
-
-_ENTRYPOINTS = {name: _entrypoint(name) for name in (
-    "unittest.__main__", "doctest", "pickletools", "uuid",
-)}
 
 
 class _CapturedOutput(io.StringIO):
@@ -175,12 +91,7 @@ class WitWorld(wit_world.WitWorld):
                     if "PWD" in os.environ:
                         sys.path.insert(0, os.getcwd())
                     sys.argv = module
-                    name = "unittest.__main__" if module[0] == "unittest" else module[0]
-                    if name in _ENTRYPOINTS:
-                        spec, code = _ENTRYPOINTS[name]
-                        runpy._run_module_code(code, mod_name="__main__", mod_spec=spec)
-                    else:
-                        runpy.run_module(module[0], run_name="__main__", alter_sys=True)
+                    runpy.run_module(module[0], run_name="__main__", alter_sys=True)
                     return output.getvalue()
                 # unittest.main() and doctest.testmod() discover the executing module.
                 main = types.ModuleType("__main__")

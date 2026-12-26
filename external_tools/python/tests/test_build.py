@@ -68,6 +68,7 @@ class BuildCacheTests(unittest.TestCase):
                     if "native_app" in args:
                         assert (stage / "native_app.py").is_file()
                         assert (stage / "ssl.py").is_file()
+                    (stage / ".sat-stdlib.zip").write_bytes(b"fixture")
                     builds.append(args)
                     Path(args[-1]).write_bytes(b"component " + str(len(builds)).encode())
                 return subprocess.CompletedProcess(args, 0, stdout=build.BUILDER)

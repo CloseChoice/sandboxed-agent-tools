@@ -34,6 +34,7 @@ def check(sat, require_native=False):
         invoke("python", ok=False)
         invoke("python", "script.py", "-c", "pass", ok=False)
         assert run("print(1 + 2)").strip() == "3"
+        assert "stdlib and waits passed" in run((TESTS / "guest_stdlib.py").read_text())
         home = project / "scratch"
         home.mkdir()
         run("""

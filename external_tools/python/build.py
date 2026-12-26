@@ -61,6 +61,24 @@ def component_env(venv_root):
     return env
 
 
+def _uleb(value):
+    while value >= 128:
+        yield (value & 127) | 128
+        value >>= 7
+    yield value
+
+
+def append_stdlib(component, archive):
+    # The Rust venv builder emits the same Wasm custom section.
+    name = b"sat.stdlib.v1"
+    size = os.fstat(archive.fileno()).st_size
+    if not 0 < size <= 64 * 1024 * 1024:
+        raise ValueError("invalid WASI standard library archive size")
+    with component.open("ab") as output:
+        output.write(b"\0" + bytes(_uleb(1 + len(name) + size)) + bytes([len(name)]) + name)
+        shutil.copyfileobj(archive, output)
+
+
 def build():
     TARGET.mkdir(exist_ok=True)
     builder = TARGET / "builder"
@@ -104,7 +122,9 @@ def build():
         stage = Path(temporary)
         pending = stage / "python.wasm"
         cmd = stage_component(stage, componentize, pending)
-        subprocess.run(cmd, cwd=stage, env=component_env(builder), check=True)
+        with (stage / ".sat-stdlib.zip").open("x+b") as archive:
+            subprocess.run(cmd, cwd=stage, env=component_env(builder), check=True)
+            append_stdlib(pending, archive)
         pending.replace(output)
     record.write_text(json.dumps({
         "spec": fingerprint, "sha256": hashlib.sha256(output.read_bytes()).hexdigest(),

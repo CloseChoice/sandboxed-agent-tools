@@ -600,7 +600,7 @@ impl LoadedTool {
             }
             None
         };
-        if self.packages.is_some() {
+        if let Some(packages) = &self.packages {
             for path in access
                 .grants
                 .iter()
@@ -608,8 +608,8 @@ impl LoadedTool {
                 .chain(guest_cwd.iter())
             {
                 ensure!(
-                    path != "/" && !crate::package_fs::contains(path),
-                    "guest path {path} overlaps the read-only package mount (/sat-packages or /1)"
+                    path != "/" && !packages.contains(path),
+                    "guest path {path} overlaps the read-only package mount"
                 );
             }
         }

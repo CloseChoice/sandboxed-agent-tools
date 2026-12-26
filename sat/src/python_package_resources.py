@@ -1,7 +1,5 @@
 """Point snapshot imports and later imports at the same WASI package tree."""
-import encodings
-from importlib import machinery, metadata, resources
-import pkgutil
+from importlib import machinery
 import sys
 
 
@@ -83,8 +81,8 @@ def preload(names, dependencies):
         for name in names:
             importlib.import_module(name)
 
-        # Preload other modules to capture their stdlib dependencies, but
-        # defer their Python exceptions until the program tries to use them.
+        # Probe dependencies for installation warnings. Defer their Python
+        # exceptions until the program tries to use them.
         deferred = _DeferredImports()
         for name in dependencies:
             if name in sys.modules and sys.modules[name] is not None:
@@ -110,15 +108,6 @@ def preload(names, dependencies):
 
 
 def install():
-    # Warm lazy stdlib adapters before componentize-py unmounts its stdlib.
-    for codec in pkgutil.iter_modules(encodings.__path__):
-        if codec.name not in {"bz2_codec", "mbcs", "oem"}:
-            __import__("encodings." + codec.name)
-    resources.files(resources)
-    for distribution in metadata.distributions(path=[SITE]):
-        distribution.version
-        break
-
     for name, module in tuple(sys.modules.items()):
         spec = getattr(module, "__spec__", None)
         if spec is None:
@@ -137,5 +126,6 @@ def install():
                 ]
 
     sys.dont_write_bytecode = True
-    sys.path[:] = [ROOT, *(entry for entry in sys.path if entry != SITE)]
+    # Preserve the snapshot's search order, including /python before wheels.
+    sys.path[:] = [ROOT if entry == SITE else entry for entry in sys.path]
     sys.path_importer_cache.pop(ROOT, None)

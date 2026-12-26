@@ -13,24 +13,35 @@ use wasmtime_wasi::p2::{
 use zip::ZipArchive;
 
 const SECTION: &str = "sat.packages.v1";
+const STDLIB: &str = "sat.stdlib.v1";
+const MAX_STDLIB: usize = 64 * MIB;
 // componentize-py 0.25 stages site-packages at /1. Imports can cache
 // absolute paths (including inside native code) before the snapshot.
-pub(crate) const ROOTS: [&str; 2] = ["/sat-packages", "/1"];
+const ROOTS: [&str; 2] = ["/sat-packages", "/1"];
 const MIB: usize = 1024 * 1024;
 const MAX_ARCHIVE: usize = 512 * MIB;
 
-pub(crate) fn contains(path: &str) -> bool {
-    ROOTS.iter().any(|root| {
-        path.strip_prefix(root)
-            .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
-    })
+pub(crate) fn append(component: &mut Vec<u8>, archive: &[u8]) -> Result<()> {
+    append_section(component, SECTION, archive)
 }
 
-pub(crate) fn append(component: &mut Vec<u8>, archive: &[u8]) -> Result<()> {
+// Read the descriptor opened before guest code executed. Never resolve a
+// guest-writable path on the host after running Python startup hooks.
+pub(crate) fn append_stdlib(component: &mut Vec<u8>, file: std::fs::File) -> Result<()> {
+    let mut archive = Vec::new();
+    file.take(MAX_STDLIB as u64 + 1).read_to_end(&mut archive)?;
+    ensure!(
+        !archive.is_empty() && archive.len() <= MAX_STDLIB,
+        "invalid stdlib archive size"
+    );
+    append_section(component, STDLIB, &archive)
+}
+
+fn append_section(component: &mut Vec<u8>, name: &str, archive: &[u8]) -> Result<()> {
     ensure!(archive.len() <= MAX_ARCHIVE, "package archive too large");
     component.push(0); // custom section
     wasm_encoder::CustomSection {
-        name: SECTION.into(),
+        name: name.into(),
         data: archive.into(),
     }
     .encode(component);
@@ -40,9 +51,15 @@ pub(crate) fn append(component: &mut Vec<u8>, archive: &[u8]) -> Result<()> {
 // The component has already passed Wasmtime validation. Skip nested components
 // and core modules by length; their private sections do not define our mounts.
 pub(crate) fn load(component: &[u8]) -> Result<Option<Packages>> {
-    custom_section(component, SECTION)?
-        .map(Packages::new)
-        .transpose()
+    let mut fs = Packages::default();
+    if let Some(data) = custom_section(component, SECTION)? {
+        fs.mount(data, &ROOTS)?;
+    }
+    if let Some(data) = custom_section(component, STDLIB)? {
+        ensure!(data.len() <= MAX_STDLIB, "stdlib archive too large");
+        fs.mount(data, &["/python"])?;
+    }
+    Ok((!fs.mounts.is_empty()).then_some(fs))
 }
 
 pub(crate) fn custom_section<'a>(component: &'a [u8], name: &str) -> Result<Option<&'a [u8]>> {
@@ -61,14 +78,17 @@ pub(crate) fn custom_section<'a>(component: &'a [u8], name: &str) -> Result<Opti
     Ok(found)
 }
 
+#[derive(Default)]
 pub(crate) struct Packages {
-    archive: ZipArchive<Cursor<Bytes>>,
+    archives: Vec<ZipArchive<Cursor<Bytes>>>,
+    pub(crate) mounts: Vec<(&'static str, usize)>,
     nodes: Vec<Node>,
 }
 
 enum Node {
     Directory(BTreeMap<String, usize>),
     File {
+        archive: usize,
         index: usize,
         size: usize,
         data: OnceLock<Option<Bytes>>,
@@ -103,7 +123,14 @@ pub(crate) struct Entries {
 }
 
 impl Packages {
-    fn new(raw: &[u8]) -> Result<Self> {
+    pub(crate) fn contains(&self, path: &str) -> bool {
+        self.mounts.iter().any(|&(root, _)| {
+            path.strip_prefix(root)
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+        })
+    }
+
+    fn mount(&mut self, raw: &[u8], roots: &[&'static str]) -> Result<()> {
         ensure!(raw.len() <= MAX_ARCHIVE, "package archive too large");
         let mut archive = ZipArchive::new(Cursor::new(Bytes::copy_from_slice(raw)))?;
         ensure!(
@@ -112,7 +139,9 @@ impl Packages {
                 && !archive.has_overlapping_files()?,
             "invalid package archive"
         );
-        let mut nodes = vec![Node::Directory(BTreeMap::new())];
+        let nodes = &mut self.nodes;
+        let root = nodes.len();
+        nodes.push(Node::Directory(BTreeMap::new()));
         let mut expanded = 0;
         let mut names = 0;
         for index in 0..archive.len() {
@@ -137,7 +166,7 @@ impl Packages {
                 expanded <= MAX_ARCHIVE,
                 "expanded package archive too large"
             );
-            let mut parent = 0;
+            let mut parent = root;
             let mut parts = path.split('/').peekable();
             while let Some(part) = parts.next() {
                 ensure!(!matches!(part, "" | "." | ".."), "invalid package path");
@@ -155,6 +184,7 @@ impl Packages {
                         Node::Directory(BTreeMap::new())
                     } else {
                         Node::File {
+                            archive: self.archives.len(),
                             index,
                             size,
                             data: OnceLock::new(),
@@ -164,7 +194,9 @@ impl Packages {
                 }
             }
         }
-        Ok(Self { archive, nodes })
+        self.archives.push(archive);
+        self.mounts.extend(roots.iter().map(|&name| (name, root)));
+        Ok(())
     }
 
     fn children(&self, id: usize) -> FsResult<&BTreeMap<String, usize>> {
@@ -174,8 +206,7 @@ impl Packages {
         }
     }
 
-    pub(crate) fn lookup(&self, path: &str) -> FsResult<usize> {
-        let mut id = 0;
+    pub(crate) fn lookup(&self, mut id: usize, path: &str) -> FsResult<usize> {
         if path != "." {
             for part in path.split('/') {
                 id = *self.children(id)?.get(part).ok_or(ErrorCode::NoEntry)?;
@@ -225,13 +256,19 @@ impl Packages {
     }
 
     pub(crate) fn read_from(&self, id: usize, offset: u64) -> FsResult<Bytes> {
-        let Node::File { index, size, data } = &self.nodes[id] else {
+        let Node::File {
+            archive,
+            index,
+            size,
+            data,
+        } = &self.nodes[id]
+        else {
             return Err(ErrorCode::IsDirectory.into());
         };
         let bytes = data
             .get_or_init(|| {
                 // Clones share both the compressed bytes and the central directory.
-                let mut archive = self.archive.clone();
+                let mut archive = self.archives[*archive].clone();
                 let file = archive.by_index(*index).ok()?;
                 let mut buffer = Vec::with_capacity(*size);
                 file.take(*size as u64 + 1).read_to_end(&mut buffer).ok()?;
@@ -272,12 +309,43 @@ mod tests {
     }
 
     #[test]
+    fn separate_stdlib_and_wheel_trees() -> Result<()> {
+        let mut component = wat::parse_str("(component)")?;
+        append_section(&mut component, STDLIB, &zip(&["email/utils.py"]))?;
+        let fs = load(&component)?.unwrap();
+        assert!(fs.contains("/python/email"));
+        assert!(!fs.contains("/python3") && !fs.contains("/1"));
+        append(&mut component, &zip(&["wheel.py"]))?;
+        let fs = load(&component)?.unwrap();
+        let [
+            ("/sat-packages", wheels),
+            ("/1", alias),
+            ("/python", python),
+        ] = fs.mounts[..]
+        else {
+            panic!("unexpected mounts");
+        };
+        assert_eq!(alias, wheels);
+        assert!(fs.lookup(wheels, "email/utils.py").is_err());
+        assert!(fs.lookup(python, "wheel.py").is_err());
+        assert_eq!(
+            fs.read_from(fs.lookup(python, "email/utils.py")?, 0)?,
+            "hello"
+        );
+        append_section(&mut component, STDLIB, &zip(&["email/utils.py"]))?;
+        assert!(load(&component).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn mount_boundaries() {
+        let mut fs = Packages::default();
+        fs.mount(&zip(&["sample.py"]), &ROOTS).unwrap();
         for path in ["/sat-packages", "/1", "/sat-packages/x", "/1/x"] {
-            assert!(contains(path));
+            assert!(fs.contains(path));
         }
         for path in ["/sat-packages-new", "/11", "/x/1", "/"] {
-            assert!(!contains(path));
+            assert!(!fs.contains(path));
         }
     }
 
@@ -288,7 +356,7 @@ mod tests {
         let data = zip(&["demo/data"]);
         append(&mut component, &data)?;
         let fs = load(&component)?.unwrap();
-        assert_eq!(fs.stat(fs.lookup("demo/data")?).size, 5);
+        assert_eq!(fs.stat(fs.lookup(0, "demo/data")?).size, 5);
         append(&mut component, &data)?;
         assert!(load(&component).is_err());
         Ok(())
@@ -305,17 +373,21 @@ mod tests {
             r"a\b",
             "C:/data",
         ] {
-            assert!(Packages::new(&zip(&[path])).is_err(), "{path}");
+            assert!(
+                Packages::default().mount(&zip(&[path]), &ROOTS).is_err(),
+                "{path}"
+            );
         }
         for paths in [["a", "a/b"], ["a/b", "a"]] {
-            assert!(Packages::new(&zip(&paths)).is_err());
+            assert!(Packages::default().mount(&zip(&paths), &ROOTS).is_err());
         }
     }
 
     #[test]
     fn directory_streams_are_independent_and_reads_share_bytes() -> Result<()> {
-        let fs = Packages::new(&zip(&["demo/z", "demo/a"]))?;
-        let dir = fs.lookup("demo")?;
+        let mut fs = Packages::default();
+        fs.mount(&zip(&["demo/z", "demo/a"]), &ROOTS)?;
+        let dir = fs.lookup(0, "demo")?;
         let mut first = fs.entries(dir)?;
         let mut second = fs.entries(dir)?;
         assert_eq!(fs.next(&mut first)?.unwrap().name, "a");
@@ -323,8 +395,8 @@ mod tests {
         assert!(fs.next(&mut first)?.is_none());
         assert_eq!(fs.next(&mut second)?.unwrap().name, "a");
         assert!(fs.read_from(dir, 0).is_err());
-        assert!(fs.lookup("demo/missing").is_err());
-        let id = fs.lookup("demo/a")?;
+        assert!(fs.lookup(0, "demo/missing").is_err());
+        let id = fs.lookup(0, "demo/a")?;
         assert!(fs.entries(id).is_err());
         let Node::File { data, .. } = &fs.nodes[id] else {
             panic!()

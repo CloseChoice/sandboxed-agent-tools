@@ -706,6 +706,7 @@ pub fn build(
     } else {
         Some(fs::File::create_new(work.join(".sat-imports.json"))?)
     };
+    let stdlib = fs::File::create_new(work.join(".sat-stdlib.zip"))?;
     let raw = root.0.join("python.raw.wasm");
     let mut command = Command::new(python());
     clean_bootstrap_env(&mut command);
@@ -720,6 +721,7 @@ pub fn build(
         .arg(&raw);
     run(&mut command, "WASI Python componentization")?;
     let mut bytes = fs::read(raw)?;
+    crate::package_fs::append_stdlib(&mut bytes, stdlib)?;
     if let Some(report) = report {
         save_import_warnings(&mut bytes, report, &root.0.join("owners.json"))?;
         crate::package_fs::append(&mut bytes, &fs::read(root.0.join("sources.zip"))?)?;

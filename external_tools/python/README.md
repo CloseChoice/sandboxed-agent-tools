@@ -25,6 +25,13 @@ providers without a shared provider produces a build error naming both.
 The original wheels and the verified source archive stay unchanged.
 Use `sat python-venv install` with `--replace` to rebuild old environments.
 
+Both standalone Python and installed environments carry the componentizer's
+WASI standard-library sources and data in the `sat.stdlib.v1` custom section.
+The runtime serves these at `/python` through the same read-only filesystem
+as wheel data. The builder captures the guest distribution before package
+startup hooks run. The build host's Python files are never mounted. A grant
+that overlaps `/python` is refused for components carrying this section.
+
 Environments built with wheels carry a ZIP of their Python sources, data and
 distribution metadata in the component's `sat.packages.v1` custom section.
 SAT exposes it through WASI at `/sat-packages` without a host directory grant.
@@ -69,7 +76,7 @@ nor an import hint. Entry points can import their targets after startup.
 The builder compiles wheel sources with filenames under `/sat-packages` so
 tracebacks and `__file__` use the same path. A path saved by module-level
 initialization may still use the equivalent `/1` prefix. Native modules
-and standard-library imports must be available in the component profile.
+must be available in the component profile.
 
 For large reads the SAT host sets a 16 MiB per-operation WASI I/O limit.
 Set `SAT_MAX_IO_KIB` on the host to an integer from 1 to 65536 to adjust
@@ -116,19 +123,32 @@ Give SAT permission flags after `--` to keep them separate from module
 arguments. To import a module from the current directory, grant it with
 `-- --read "$PWD"`.
 
-The wrapper preloads a small standard-library profile for text, JSON, CSV, XML,
-math, archives, in-memory SQLite, `pickle`, and `unittest` with
-`unittest.mock`. It also includes `difflib`, `heapq`, `pkgutil`, `html.parser`,
-`shlex`, `configparser`, `importlib.abc`, `sysconfig` and the `utf-8-sig` codec.
+Python can import standard-library modules on demand, including `getpass`,
+`pathlib.types`, `optparse`, `sqlite3.dump` and the native profile's
+`ctypes._layout`. Platform-specific APIs and optional extensions still
+depend on WASI support. For example, `curses` requires `_curses`.
 `sysconfig` describes the WASI interpreter. Build variables such as `CC`
 refer to the upstream CPython build. XML includes ElementTree (including XInclude
 and cElementTree), DOM/minidom/pulldom/DOMBuilder, SAX and Expat.
 [The XML suite](tests/test_xml.py) checks parsing, namespaces, Unicode,
 serialization, incremental parsing and
-host-enforced file grants, including denied external-entity file reads. Imports are captured at build time;
-untested lazy imports may be unavailable. There is no runtime pip, arbitrary
-PyPI support, or native host extension loading. Custom package environments
-are outside this package's current scope.
+host-enforced file grants, including denied external-entity file reads.
+Use `sat python-venv install` to add wheels. The guest cannot load native
+host extensions.
+
+## Single-threaded waits and page size
+
+On this single WASI thread, a held lock cannot be released by another
+thread. A timed acquisition sleeps for the requested interval and returns
+`False`. Nonblocking acquisition returns immediately. An indefinite wait
+on a held primitive lock raises `RuntimeError`. This applies to Python
+locks, conditions, events, futures, semaphores and queues. `queue.SimpleQueue`
+uses CPython's semaphore-based implementation, which lacks the C version's
+reentrancy guarantee. Native code calling libc directly still uses its
+own wait implementation. No additional threads are enabled.
+
+`resource.getpagesize()` returns the WASI page size from
+`os.sysconf("SC_PAGE_SIZE")`, currently 65,536 bytes.
 
 ## Standard-library commands
 

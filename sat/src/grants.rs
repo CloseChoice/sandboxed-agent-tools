@@ -163,9 +163,9 @@ impl preopens::Host for RuntimeState {
             let r = self.table.push(Mount::WorkingDirectory)?;
             dirs.push((Resource::new_own(r.rep()), path.clone()));
         }
-        if self.packages.is_some() {
-            for root in package_fs::ROOTS {
-                let r = self.table.push(Mount::Package(0))?;
+        if let Some(fs) = &self.packages {
+            for &(root, id) in &fs.mounts {
+                let r = self.table.push(Mount::Package(id))?;
                 dirs.push((Resource::new_own(r.rep()), root.into()));
             }
         }
@@ -703,9 +703,9 @@ impl RuntimeState {
         oflags: types::OpenFlags,
         flags: types::DescriptorFlags,
     ) -> FsResult<Resource<types::Descriptor>> {
-        if self.package_id(&fd).is_some() {
+        if let Some(root) = self.package_id(&fd) {
             let fs = self.package_fs()?;
-            let id = fs.lookup(&path)?;
+            let id = fs.lookup(root, &path)?;
             if oflags.contains(types::OpenFlags::DIRECTORY)
                 && fs.stat(id).type_ != types::DescriptorType::Directory
             {
@@ -776,9 +776,9 @@ impl RuntimeState {
         path_flags: types::PathFlags,
         path: String,
     ) -> FsResult<types::DescriptorStat> {
-        if self.package_id(&fd).is_some() {
+        if let Some(root) = self.package_id(&fd) {
             let fs = self.package_fs()?;
-            let id = fs.lookup(&path)?;
+            let id = fs.lookup(root, &path)?;
             return Ok(fs.stat(id));
         }
         if self.is_working_directory_mount(&fd) {
@@ -806,9 +806,9 @@ impl RuntimeState {
         path_flags: types::PathFlags,
         path: String,
     ) -> FsResult<types::MetadataHashValue> {
-        if self.package_id(&fd).is_some() {
+        if let Some(root) = self.package_id(&fd) {
             let fs = self.package_fs()?;
-            let id = fs.lookup(&path)?;
+            let id = fs.lookup(root, &path)?;
             return Ok(Packages::hash(id));
         }
         if self.is_working_directory_mount(&fd) {
@@ -889,9 +889,9 @@ impl RuntimeState {
         fd: Resource<types::Descriptor>,
         path: String,
     ) -> FsResult<String> {
-        if self.package_id(&fd).is_some() {
+        if let Some(root) = self.package_id(&fd) {
             let fs = self.package_fs()?;
-            let _ = fs.lookup(&path)?;
+            let _ = fs.lookup(root, &path)?;
             return Err(ErrorCode::Invalid.into());
         }
         self.require_native_descriptor(&fd)?;
@@ -962,7 +962,11 @@ struct ResolvedGuestPath {
 
 impl RuntimeState {
     fn authorize_guest_path(&self, guest_path: &str, write: bool) -> FsResult<()> {
-        if self.packages.is_some() && package_fs::contains(guest_path) {
+        if self
+            .packages
+            .as_ref()
+            .is_some_and(|fs| fs.contains(guest_path))
+        {
             return if write {
                 Err(ErrorCode::ReadOnly.into())
             } else {
@@ -1010,7 +1014,7 @@ impl RuntimeState {
         let guest_path =
             normalize_guest_path(&format!("{base}/{path}")).map_err(|_| ErrorCode::NotPermitted)?;
         if let Some(id) = self.package_id(fd) {
-            if !package_fs::contains(&guest_path) {
+            if !self.package_fs()?.contains(&guest_path) {
                 return Err(ErrorCode::NotPermitted.into());
             }
             if self.package_fs()?.stat(id).type_ != types::DescriptorType::Directory {
