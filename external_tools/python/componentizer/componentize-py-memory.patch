@@ -1,0 +1,11 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -831,6 +831,8 @@
+         };
+
+         let mut store = Store::new(&engine, Ctx { wasi, table });
++        // The guest returns all of its memory in one call. The default limit is 128 MiB.
++        store.set_hostcall_fuel(1 << 32);
+
+         let stub_wasi = self.stub_wasi;
+         let app_name = self.app_name.to_owned();

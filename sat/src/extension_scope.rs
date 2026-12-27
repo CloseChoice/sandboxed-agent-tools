@@ -123,6 +123,18 @@ fn scope(lib: &Library, private: &BTreeMap<&str, Option<String>>) -> Result<()> 
     Ok(())
 }
 
+// Operators also exported by the portable 0.25 runtime. A portable
+// source build lacks the SDK manifest, so recognize only these ABI names.
+fn runtime_exports() -> BTreeSet<&'static str> {
+    let names = include_str!(concat!(env!("OUT_DIR"), "/python_runtime_exports.txt"));
+    if names.is_empty() {
+        return ["_ZdlPv", "_ZdlPvm", "_ZdaPv", "_ZdaPvm", "_Znwm", "_Znam"]
+            .into_iter()
+            .collect();
+    }
+    names.lines().collect()
+}
+
 pub(super) fn isolate(site: &Path) -> Result<()> {
     let mut pending = vec![site.to_owned()];
     let mut libs = Vec::new();
@@ -142,6 +154,7 @@ pub(super) fn isolate(site: &Path) -> Result<()> {
     }
     libs.sort_by(|a, b| a.path.cmp(&b.path));
     let mut required = BTreeSet::new();
+    let runtime = runtime_exports();
     let mut shared = BTreeSet::new();
     let mut used = BTreeSet::new();
     for lib in &libs {
@@ -163,7 +176,8 @@ pub(super) fn isolate(site: &Path) -> Result<()> {
             if reserved(name) {
                 continue;
             }
-            if required.contains(name) && !shared.contains(name) {
+            if required.contains(name) && !shared.contains(name) && !runtime.contains(name.as_str())
+            {
                 if let Some(previous) = providers.insert(name, lib.path.display()) {
                     anyhow::bail!(
                         "ambiguous shared symbol {name:?} in {previous} and {}",
@@ -200,6 +214,30 @@ mod tests {
         let path = site.join(format!("{name}.so"));
         fs::write(&path, wat::parse_str(format!("(module {body})"))?)?;
         Ok(path)
+    }
+
+    #[test]
+    fn runtime_delete_is_not_an_ambiguous_extension_export() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let numpy = library(
+            dir.path(),
+            "numpy",
+            r#"(import "env" "_ZdlPvm" (func)) (func (export "PyInit_numpy"))"#,
+        )?;
+        for name in ["fft", "uarray"] {
+            library(
+                dir.path(),
+                name,
+                &format!(r#"(func (export "PyInit_{name}")) (func (export "_ZdlPvm"))"#),
+            )?;
+        }
+        isolate(dir.path())?;
+        assert!(inspect(numpy)?.imports.contains("_ZdlPvm"));
+        for name in ["fft", "uarray"] {
+            let exports = inspect(dir.path().join(format!("{name}.so")))?.exports;
+            assert_eq!(exports, BTreeSet::from([format!("PyInit_{name}")]));
+        }
+        Ok(())
     }
 
     #[test]

@@ -88,3 +88,37 @@ for cls in (queue.Queue, queue.SimpleQueue):
     q.put(1)
     assert q.get_nowait() == 1
 print("stdlib and waits passed")
+
+# Event loop startup must not need a socket pair or network grant.
+import asyncio
+import socket
+import socketserver
+
+assert socket.AF_UNIX not in (socket.AF_INET, socket.AF_INET6, socket.AF_UNSPEC)
+assert socketserver.UnixStreamServer.address_family == socket.AF_UNIX
+try:
+    unexpected = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+except OSError:
+    pass
+else:
+    unexpected.close()
+    raise AssertionError("Unix sockets must remain unsupported")
+
+
+async def exercise():
+    q = asyncio.Queue()
+    asyncio.get_running_loop().call_soon_threadsafe(q.put_nowait, 42)
+    assert await q.get() == 42
+    values = await asyncio.gather(*(asyncio.sleep(.01, result=i) for i in range(50)))
+    assert values == list(range(50))
+    try:
+        await asyncio.wait_for(q.get(), .01)
+    except TimeoutError:
+        pass
+    else:
+        raise AssertionError("asyncio timeout did not expire")
+
+
+asyncio.new_event_loop().close()
+asyncio.run(exercise())
+print("asyncio and socket compatibility passed")

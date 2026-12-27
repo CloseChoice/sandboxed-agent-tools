@@ -69,6 +69,30 @@ _module("resource", error=OSError, RLIMIT_NOFILE=7, RLIM_INFINITY=-1,
         getrlimit=_unsupported, setrlimit=_unsupported, getrusage=_unsupported)
 
 
+# WASI uses 1 for AF_INET. Use a distinct, unsupported family so importing
+# socketserver exposes its Unix classes without ever opening an IP socket.
+import socket
+if not hasattr(socket, "AF_UNIX"):
+    socket.AF_UNIX = 3
+
+# The only WASI thread runs the selector. No other thread or OS signal
+# handler can wake it. Keep the selector, scheduling and timers unchanged.
+from asyncio.selector_events import BaseSelectorEventLoop
+
+
+def _no_self_pipe(loop):
+    loop._ssock = loop._csock = None
+
+
+def _no_wakeup(loop):
+    pass
+
+
+BaseSelectorEventLoop._make_self_pipe = _no_self_pipe
+BaseSelectorEventLoop._close_self_pipe = _no_self_pipe
+BaseSelectorEventLoop._write_to_self = _no_wakeup
+
+
 # Both supported WASI libcs have broken timed condition waits. A held
 # primitive lock cannot change owners while the only thread sleeps.
 _native_lock = _thread.allocate_lock

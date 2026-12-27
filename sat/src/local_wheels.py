@@ -1,4 +1,6 @@
 """Trusted staging step for CPython 3.14 WASI wheels."""
+import csv
+import io
 import json
 import os
 from collections import defaultdict, deque
@@ -151,9 +153,9 @@ def metadata(wheel, name, version, native):
         check_entries(archive)
         dist = dist_info(archive, name, version)
         for path in archive.namelist():
-            if path.endswith((".so", ".pyd")):
+            if native and path.lower().endswith((".so", ".pyd")):
                 with archive.open(path) as library:
-                    if not native or library.read(8) != b"\0asm\x01\0\0\0":
+                    if library.read(8) != b"\0asm\x01\0\0\0":
                         raise ValueError(f"expected a WASI extension: {path!r}")
         message = BytesParser().parsebytes(archive.read(dist + "METADATA"))
         info = BytesParser().parsebytes(archive.read(dist + "WHEEL"))
@@ -164,7 +166,8 @@ def metadata(wheel, name, version, native):
                    len(declared) != 1 or set(declared) != {str(t) for t in tags}):
         raise ValueError(f"incompatible WASI wheel tags: {declared}")
     if not native and (info["Root-Is-Purelib"].lower() != "true" or
-                       any(t.platform != "any" or t.abi != "none" for t in tags)):
+                       any(t.platform != "any" or t.abi != "none" for t in tags) or
+                       any(not tag.endswith("-none-any") for tag in declared)):
         raise ValueError(f"generic package needs a pure-Python wheel: {wheel.name}")
     return [Requirement(text) for text in message.get_all("Requires-Dist", [])]
 
@@ -178,6 +181,43 @@ def validate_registry_wheels(wheels):
         metadata(wheel, name, version, native)
 
 
+def foreign_binary(path):
+    name = path.rsplit("/", 1)[-1].lower()
+    if name.endswith((".so", ".pyd", ".dll", ".dylib", ".exe")):
+        return True
+    _, marker, version = name.rpartition(".so.")
+    return bool(marker) and all(part.isdecimal() for part in version.split("."))
+
+
+def filter_pure_wheel(wheel):
+    """Strip foreign helpers from the disposable copy before pip and bundling."""
+    _, _, _, tags = parse_wheel_filename(wheel.name)
+    if any(tag.platform != "any" or tag.abi != "none" for tag in tags):
+        return
+    with zipfile.ZipFile(wheel) as source:
+        # metadata() checked paths, sizes, identity and purelib before this.
+        drop = {name for name in source.namelist() if foreign_binary(name)}
+        if not drop:
+            return
+        drop.update(name for name in source.namelist()
+                    if name.endswith((".dist-info/RECORD.jws", ".dist-info/RECORD.p7s")))
+        temporary = wheel.with_suffix(".filtered")
+        with zipfile.ZipFile(temporary, "x", compression=zipfile.ZIP_DEFLATED) as target:
+            for entry in source.infolist():
+                path = entry.filename
+                if path in drop:
+                    continue
+                if path.endswith(".dist-info/RECORD"):
+                    rows = csv.reader(io.StringIO(source.read(entry).decode("utf-8"), newline=""))
+                    record = io.StringIO(newline="")
+                    csv.writer(record).writerows(row for row in rows if row and row[0] not in drop)
+                    target.writestr(path, record.getvalue())
+                else:
+                    with source.open(entry) as src, target.open(path, "w") as dst:
+                        shutil.copyfileobj(src, dst)
+    temporary.replace(wheel)
+
+
 def bundle_sources(wheels, destination, requested):
     # Distribution names need not match import names. Derive ownership from
     # actual wheel members, before pip merges the distributions into one site.
@@ -185,6 +225,7 @@ def bundle_sources(wheels, destination, requested):
     owners = {}
     with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as out:
         for wheel in sorted(wheels.glob("*.whl")):
+            filter_pure_wheel(wheel)
             project, version, _, _ = parse_wheel_filename(wheel.name)
             with zipfile.ZipFile(wheel) as archive:
                 for entry in archive.infolist():

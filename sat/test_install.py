@@ -17,6 +17,49 @@ installer = runpy.run_path(str(Path(__file__).parent / "src/local_wheels.py"))
 
 
 class TestInstall(unittest.TestCase):
+    def test_strip_foreign_binaries_from_disposable_pure_wheel(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "source"
+            source.mkdir()
+            staged = root / "staged"
+            staged.mkdir()
+            demo = source / "demo-1-py2.py3-none-any.whl"
+            dist = "demo-1.dist-info/"
+            helpers = ["demo/attach" + ext for ext in
+                       [".so", ".so.4", ".pyd", ".DLL", ".dylib", ".exe"]]
+            with ZipFile(demo, "w") as archive:
+                archive.writestr(dist + "METADATA", "Name: demo\nVersion: 1\n")
+                archive.writestr(dist + "WHEEL",
+                                 "Root-Is-Purelib: true\nTag: py2-none-any\nTag: py3-none-any\n")
+                archive.writestr("demo/__init__.py", "raise RuntimeError('do not run')")
+                archive.writestr("demo/data.txt", "payload")
+                for path in helpers:
+                    archive.writestr(path, b"MZ")
+                archive.writestr(dist + "RECORD", "".join(
+                    f"{path},,\n" for path in archive.namelist() + [dist + "RECORD"]))
+            original = demo.read_bytes()
+            script = Path(__file__).parent / "src/local_wheels.py"
+            subprocess.run([sys.executable, "-I", script, "--wheels-dir", source, staged,
+                            root / "sources.zip", "demo==1"], check=True)
+            self.assertEqual(demo.read_bytes(), original)
+            for path in [staged / demo.name, root / "sources.zip"]:
+                with ZipFile(path) as archive:
+                    self.assertTrue(set(helpers).isdisjoint(archive.namelist()))
+                    self.assertNotIn(b"attach", archive.read(dist + "RECORD"))
+                    self.assertEqual(archive.read("demo/data.txt"), b"payload")
+
+    def test_native_extensions_still_require_wasm(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tag = installer["TARGET"]
+            wheel = Path(temp) / f"demo-1-{tag}.whl"
+            with ZipFile(wheel, "w") as archive:
+                archive.writestr("demo-1.dist-info/METADATA", "Name: demo\nVersion: 1\n")
+                archive.writestr("demo-1.dist-info/WHEEL", f"Root-Is-Purelib: false\nTag: {tag}\n")
+                archive.writestr("demo/attach.so", b"not wasm")
+            with self.assertRaisesRegex(ValueError, "expected a WASI extension"):
+                installer["validate_registry_wheels"](Path(temp))
+
     def test_registry_import_ownership(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)

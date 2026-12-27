@@ -2,8 +2,17 @@
 
 CPython 3.14 in a WASI component, built from [app.py](app.py) and
 [wit/world.wit](wit/world.wit) with pinned `componentize-py==0.25.0`.
-The trusted host-side builder needs Python 3 with venv/pip and network access
-on first use. It does not run submitted code on the host.
+The Linux x86-64 release embeds a patched WASI SDK 34 componentizer.
+Local wheels can be built offline with host Python 3 and pip. Package code
+runs in the WASI guest. SAT stages its bundled executable in private scratch
+only on a cache miss. Set `SAT_BUILD_TMP` to an executable filesystem if the
+system temporary directory is mounted with `noexec`.
+
+`SAT_COMPONENTIZE_PY` still overrides the bundled builder when it points
+to a trusted componentize-py 0.25.0 installation. Source builds without
+the SDK 34 inputs fall back to the portable PyPI builder, which needs
+venv/pip and may need network access. That builder lacks exception handling
+and some SDK 34 libc symbols, so it cannot load every native wheel.
 
 Standalone Python is the zero-package case of the same builder used by
 `sat python-venv install`. SAT embeds the trusted build script, guest code,
@@ -20,9 +29,18 @@ SAT scopes native extension exports in the temporary installation tree.
 An extension keeps its Python entry points, WASM runtime exports and
 symbols needed by other libraries. Private global offset table references
 receive matching local names. Support libraries without a Python initializer
-remain global. A third module importing a symbol from two possible Python
-providers without a shared provider produces a build error naming both.
-The original wheels and the verified source archive stay unchanged.
+remain global. The SDK build indexes exports from the componentizer's
+libpython, libc, libc++, libc++abi and four WASI emulation libraries.
+Extensions can keep private copies of those symbols. For example, NumPy can
+use the runtime's C++ delete operator alongside multiple SciPy extensions.
+An import with two possible extension providers and no shared provider
+still produces a build error naming both.
+The original wheels stay unchanged. Some universal pure-Python wheels
+include optional native helpers. SAT omits `.so` (including numeric versions),
+`.pyd`, `.dll`, `.dylib` and `.exe` helpers from the temporary pure wheel
+before installation and bundling, updates its RECORD and drops obsolete
+RECORD signatures. Such helpers cannot run in the guest. WASI wheels still
+require core Wasm extension headers.
 Use `sat python-venv install` with `--replace` to rebuild old environments.
 
 Both standalone Python and installed environments carry the componentizer's
@@ -96,9 +114,17 @@ For offline builds pass `--sources DIR` with the four archives named in
 ```sh
 export WASI_SDK_PATH=/path/to/wasi-sdk-34.0
 python3.14 external_tools/python/build_native.py
+bash external_tools/python/build_componentizer.sh
 ```
 
-Build SAT after staging the extensions. A previously compiled host must
+[The componentizer build](build_componentizer.sh) also needs Rust with
+`wasm32-wasip2`, curl, patch, zstd and network access. It pins the
+componentize-py commit and the component-init-transform archive. The
+[patches](componentizer/) enable exceptions, shared support libraries and
+large snapshots. The script stages the CLI and the exact libraries it
+embeds under `target/sdk34`. Only stage trusted inputs before building SAT.
+
+Build SAT after staging the extensions and SDK. A previously compiled host must
 be rebuilt to pick them up. CI shares one set of WASI extensions across the
 standalone package and all release host targets. The native extension files
 are build inputs and users of a release binary do not need a local WASI SDK.
@@ -135,6 +161,14 @@ serialization, incremental parsing and
 host-enforced file grants, including denied external-entity file reads.
 Use `sat python-venv install` to add wheels. The guest cannot load native
 host extensions.
+
+## Event loops and sockets
+
+The single-threaded asyncio selector loop needs no socket pair. Coroutines,
+timers, queues and cancellation work without a network grant. Other threads
+and OS signal delivery cannot wake the loop. Python exposes `socket.AF_UNIX`
+for imports and class definitions. Creating a Unix socket still raises
+`OSError`. Host policy continues to govern network access.
 
 ## Single-threaded waits and page size
 
@@ -187,7 +221,7 @@ The `ssl` module uses single-threaded OpenSSL 3.5.10. Use `SSLContext` and
 `MemoryBIO` for in-memory TLS with explicit trust roots. The default component
 has no raw socket transport.
 
-The builder caches by pinned componentizer version, host Python version,
+The builder caches by SDK executable digest or portable builder and Python version,
 native extension contents and wrapper/WIT source content, and verifies the cached component digest. Changed
 inputs or a damaged artifact trigger a rebuild. Metadata is repackaged on every
 invocation. Generated files stay under ignored `target/` and `dist/` directories.

@@ -59,7 +59,7 @@ jobs:
     name: Build ${{ matrix.tool }}
     needs: versions
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -102,6 +102,16 @@ jobs:
       - name: Cross-compile CPython stdlib extensions
         if: matrix.tool == 'python'
         run: python3 external_tools/python/build_native.py
+      - name: Build the patched SDK 34 componentizer
+        if: matrix.tool == 'python'
+        run: bash external_tools/python/build_componentizer.sh
+      - uses: actions/upload-artifact@v7
+        if: matrix.tool == 'python'
+        with:
+          name: python-sdk34
+          path: external_tools/python/target/sdk34/
+          if-no-files-found: error
+          retention-days: 1
       - name: Share the Python release profile with every SAT host
         if: matrix.tool == 'python'
         uses: actions/upload-artifact@v7
@@ -150,6 +160,10 @@ jobs:
         with:
           name: python-wasi-stdlib
           path: external_tools/python/target/native
+      - uses: actions/download-artifact@v8
+        with:
+          name: python-sdk34
+          path: external_tools/python/target/sdk34
       - name: Build SAT from this release's sources
         run: cargo build --locked --manifest-path sat/Cargo.toml
       - name: Check archives, register tools, and validate their entrypoints
@@ -236,6 +250,10 @@ jobs:
         with:
           name: python-wasi-stdlib
           path: external_tools/python/target/native
+      - uses: actions/download-artifact@v8
+        with:
+          name: python-sdk34
+          path: external_tools/python/target/sdk34
       - name: Build native SAT executable
         run: cargo build --locked --release --manifest-path sat/Cargo.toml --target "$HOST_TARGET"
       - name: Test native host capability boundaries

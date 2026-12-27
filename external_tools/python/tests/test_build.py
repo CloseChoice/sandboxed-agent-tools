@@ -114,6 +114,18 @@ class BuildCacheTests(unittest.TestCase):
                 build.build()
                 self.assertEqual(len(builds), count + 1)
 
+                sdk = target / "sdk34/componentize-py"
+                sdk.parent.mkdir()
+                sdk.write_bytes(b"first sdk build")
+                build.build()
+                self.assertEqual(builds[-1][0], str(sdk.resolve()))
+                count = len(builds)
+                build.build()
+                self.assertEqual(len(builds), count)
+                sdk.write_bytes(b"second sdk build")
+                build.build()
+                self.assertEqual(len(builds), count + 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -79,8 +79,10 @@ def append_stdlib(component, archive):
         shutil.copyfileobj(archive, output)
 
 
-def build():
-    TARGET.mkdir(exist_ok=True)
+def componentizer():
+    sdk = TARGET / "sdk34/componentize-py"
+    if sdk.is_file():
+        return sdk.resolve(), None, hashlib.sha256(sdk.read_bytes()).hexdigest()
     builder = TARGET / "builder"
     executables = builder / ("Scripts" if os.name == "nt" else "bin")
     python = executables / ("python.exe" if os.name == "nt" else "python")
@@ -92,12 +94,19 @@ def build():
     )
     if version.returncode or version.stdout.strip() != BUILDER:
         subprocess.run([str(python), "-m", "pip", "install", f"componentize-py=={BUILDER}"], check=True)
+    exe = executables / ("componentize-py.exe" if os.name == "nt" else "componentize-py")
+    return exe, builder, subprocess.check_output([str(python), "--version"], text=True).strip()
+
+
+def build():
+    TARGET.mkdir(exist_ok=True)
+    componentize, builder, identity = componentizer()
     extensions = native_files()
     spec = {
         "profile": PROFILE,
         "extensions": extensions,
         "builder": f"componentize-py=={BUILDER}",
-        "host_python": subprocess.check_output([str(python), "--version"], text=True).strip(),
+        "builder_identity": identity,
         "sources": {str(path.relative_to(ROOT)): path.read_text()
                     for path in [ROOT / "app.py", ROOT / "sat_http.py", ROOT / "build.py",
                                  ROOT / "native_app.py", ROOT / "sat_posix.py",
@@ -115,11 +124,13 @@ def build():
             and cached.get("sha256") == hashlib.sha256(output.read_bytes()).hexdigest()):
         print("Reusing verified Python component.", flush=True)
         return output
-    componentize = executables / ("componentize-py.exe" if os.name == "nt" else "componentize-py")
     # componentize-py scans import roots recursively for shared libraries.
     # Exclude downloaded sources and stale target artifacts.
     with tempfile.TemporaryDirectory(dir=TARGET) as temporary:
         stage = Path(temporary)
+        if builder is None:
+            builder = stage / "venv"
+            (builder / "lib/python3.14/site-packages").mkdir(parents=True)
         pending = stage / "python.wasm"
         cmd = stage_component(stage, componentize, pending)
         with (stage / ".sat-stdlib.zip").open("x+b") as archive:

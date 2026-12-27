@@ -402,6 +402,11 @@ fn cache_key(
     }
     hash.update(include_bytes!("python_package_resources.py"));
     hash.update(include_bytes!("local_wheels.py"));
+    hash.update(include_bytes!("extension_scope.rs"));
+    hash.update(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/python_runtime_exports.txt"
+    )));
     if local_packages {
         hash.update(b"local-python-packages-v1");
     }
@@ -542,11 +547,17 @@ pub fn build(
         (None, true, _) => registry("pypi", true)?,
         (None, false, _) => default_registry(&crate::config::home()?)?,
     };
-    let (componentizer, builder_root) = builder()?;
-    let builder_metadata = builder_metadata(&builder_root)
-        .context("Python environment builds require the pinned componentize-py builder")?;
-    let pyver = builder_python_version(&builder_root, &builder_metadata)?;
     let root = scratch()?;
+    // Explicit overrides take priority, including in offline workers.
+    let embedded = SDK_BUILDER.filter(|_| std::env::var_os("SAT_COMPONENTIZE_PY").is_none());
+    let (componentizer, pyver) = if embedded.is_some() {
+        (root.0.join("componentize-py"), "python3.14".into())
+    } else {
+        let (exe, builder_root) = builder()?;
+        let info = builder_metadata(&builder_root)
+            .context("Python environment builds require the pinned componentize-py builder")?;
+        (exe, builder_python_version(&builder_root, &info)?)
+    };
     let wheels = root.0.join("wheels");
     let venv = root.0.join("venv");
     let site = venv.join("lib").join(pyver).join("site-packages");
@@ -600,10 +611,13 @@ pub fn build(
     }
 
     let wheels_hash = wheel_fingerprint(&wheels)?;
-    let builder_digest = Sha256::digest(
-        fs::read(&componentizer)
-            .with_context(|| format!("read componentizer {}", componentizer.display()))?,
-    );
+    let builder_digest = match embedded {
+        Some(bytes) => Sha256::digest(bytes),
+        None => Sha256::digest(
+            fs::read(&componentizer)
+                .with_context(|| format!("read componentizer {}", componentizer.display()))?,
+        ),
+    };
     let cache = crate::config::home()?.join(".cache/python-venv");
     fs::create_dir_all(&cache)?;
     let key = cache_key(
@@ -707,6 +721,16 @@ pub fn build(
         Some(fs::File::create_new(work.join(".sat-imports.json"))?)
     };
     let stdlib = fs::File::create_new(work.join(".sat-stdlib.zip"))?;
+    if let Some(bytes) = embedded {
+        // Only on cache miss, in private scratch outside the guest import roots.
+        // Never reuse an executable from a writable cache.
+        fs::write(&componentizer, bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&componentizer, fs::Permissions::from_mode(0o700))?;
+        }
+    }
     let raw = root.0.join("python.raw.wasm");
     let mut command = Command::new(python());
     clean_bootstrap_env(&mut command);

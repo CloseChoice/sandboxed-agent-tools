@@ -106,5 +106,53 @@ fn python_inputs(out: &Path) {
         code.push_str(&format!("({name:?}, include_bytes!({absolute:?})),\n"));
     }
     code.push_str("];\n");
+    code.push_str(&sdk_builder(root, out));
     fs::write(out.join("python_inputs.rs"), code).unwrap();
+}
+
+// The SDK builder and all eight runtime libraries are staged together by
+// build_componentizer.sh. Never discover native executables in wheel content.
+fn sdk_builder(root: &Path, out: &Path) -> String {
+    let dir = root.join("target/sdk34");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut exports = std::collections::BTreeSet::new();
+    let binary = if dir.is_dir() {
+        assert_eq!(env::var("TARGET").unwrap(), "x86_64-unknown-linux-gnu");
+        for name in [
+            "libpython3.14",
+            "libc",
+            "libc++",
+            "libc++abi",
+            "libwasi-emulated-mman",
+            "libwasi-emulated-process-clocks",
+            "libwasi-emulated-getpid",
+            "libwasi-emulated-signal",
+        ] {
+            let path = dir.join(format!("{name}.so"));
+            let bytes = fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let before = exports.len();
+            for section in wasmparser::Parser::new(0).parse_all(&bytes) {
+                if let wasmparser::Payload::ExportSection(section) = section.unwrap() {
+                    for entry in section {
+                        exports.insert(entry.unwrap().name.to_owned());
+                    }
+                }
+            }
+            assert!(exports.len() > before, "missing exports for {name}");
+        }
+        assert!(exports.contains("_ZdlPvm") && exports.contains("pipe"));
+        let path = dir.join("componentize-py").canonicalize().unwrap();
+        format!("Some(include_bytes!({path:?}))")
+    } else {
+        println!(
+            "cargo:warning=No SDK 34 componentizer staged. Using the portable componentize-py fallback."
+        );
+        "None".to_owned()
+    };
+    fs::write(
+        out.join("python_runtime_exports.txt"),
+        exports.into_iter().collect::<Vec<_>>().join("\n"),
+    )
+    .unwrap();
+    format!("const SDK_BUILDER: Option<&[u8]> = {binary};\n")
 }

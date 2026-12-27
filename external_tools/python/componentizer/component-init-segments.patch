@@ -1,0 +1,49 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -30,6 +30,8 @@
+ // segments than some tools and runtimes will tolerate.  We should probably start at 8 and increase as necessary if
+ // the segment count is too high for a given component.
+ const MAX_CONSECUTIVE_ZEROS: usize = 64;
++// The limit of wasmparser and other tools.
++const MAX_SEGMENTS: usize = 100_000;
+
+ #[async_trait]
+ pub trait Invoker {
+@@ -273,7 +275,12 @@
+         {
+             let mut data = DataSection::new();
+             let mut data_segment_count = 0;
+-            for (start, len) in Segments::new(value) {
++            // Large memories need longer gaps to stay below the limit.
++            let mut zeros = MAX_CONSECUTIVE_ZEROS;
++            while Segments::new(value, zeros).nth(MAX_SEGMENTS).is_some() {
++                zeros *= 2;
++            }
++            for (start, len) in Segments::new(value, zeros) {
+                 data_segment_count += 1;
+                 data.active(
+                     0,
+@@ -907,11 +914,12 @@
+ struct Segments<'a> {
+     bytes: &'a [u8],
+     offset: usize,
++    max_zeros: usize,
+ }
+
+ impl<'a> Segments<'a> {
+-    fn new(bytes: &'a [u8]) -> Self {
+-        Self { bytes, offset: 0 }
++    fn new(bytes: &'a [u8], max_zeros: usize) -> Self {
++        Self { bytes, offset: 0, max_zeros }
+     }
+ }
+
+@@ -926,7 +934,7 @@
+             if *value == 0 {
+                 zero_count += 1;
+             } else {
+-                if zero_count > MAX_CONSECUTIVE_ZEROS {
++                if zero_count > self.max_zeros {
+                     if length > 0 {
+                         start += self.offset;
+                         self.offset += index;
