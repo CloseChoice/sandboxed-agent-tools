@@ -79,6 +79,9 @@ pub enum PythonVenvAction {
     /// Build a WASI Python environment. Omit packages for the standalone profile.
     Install {
         requirements: Vec<String>,
+        /// Probe this optional top-level module without failing installation. Repeat per module.
+        #[arg(long, value_name = "MODULE")]
+        defer_import: Vec<String>,
         #[arg(long)]
         name: String,
         /// Explicit named index from python-registries.toml. Defaults to wasiwheels.org or sat.toml.

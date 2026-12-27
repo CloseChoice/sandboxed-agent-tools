@@ -5,6 +5,7 @@ import errno
 from importlib.machinery import ModuleSpec
 import os
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -16,6 +17,19 @@ def _module(name, **members):
     mod.__spec__ = ModuleSpec(name, loader=None, origin="sat")
     vars(mod).update(members)
     sys.modules.setdefault(name, mod)
+
+
+# WASI cannot launch programs. Make that denial a PermissionError so
+# executable probes can use their permission-denied fallback.
+class _DeniedProcess(subprocess.Popen):
+    def __init__(self, *args, **kwargs):
+        raise PermissionError(errno.EACCES, "process creation is unavailable in SAT")
+
+
+subprocess.Popen = _DeniedProcess
+# GitPython otherwise treats a missing Git executable as an import error.
+# GitDB's in-process reader works without a command-line client.
+os.environ.setdefault("GIT_PYTHON_REFRESH", "quiet")
 
 
 def _guest_id():

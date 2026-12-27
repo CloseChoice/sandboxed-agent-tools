@@ -96,6 +96,14 @@ import socketserver
 
 assert socket.gethostname() == "sat"
 
+import subprocess
+try:
+    subprocess.run(["git", "--version"])
+except PermissionError:
+    pass
+else:
+    raise AssertionError("unexpected external process")
+
 if "fcntl" in sys.modules:
     import fcntl
     import termios

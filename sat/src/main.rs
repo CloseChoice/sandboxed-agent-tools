@@ -79,6 +79,7 @@ async fn run() -> Result<()> {
             command:
                 PythonVenvAction::Install {
                     requirements,
+                    defer_import,
                     name,
                     registry,
                     packages_dir,
@@ -92,6 +93,7 @@ async fn run() -> Result<()> {
                 registry.as_deref(),
                 packages_dir.as_deref(),
                 wheels_dir.as_deref(),
+                &defer_import,
             )?;
             registry::register_generated(&bytes, &metadata, replace, &home, &cwd)?;
             println!("Installed {} {}", metadata.name, metadata.version);

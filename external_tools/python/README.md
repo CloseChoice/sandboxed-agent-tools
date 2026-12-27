@@ -78,6 +78,15 @@ For example, requesting `oletools` works without Tk. Importing its `easygui`
 dependency still fails. Requesting `easygui` explicitly checks it at build
 time, even when the same wheel set is already cached.
 
+For a wheel with an optional top-level integration, pass
+`--defer-import MODULE` to `sat python-venv install`. For example, use
+`--defer-import vertex_ray` with `google-cloud-aiplatform` to use Vertex AI
+without installing Ray. Repeat the flag for additional modules. SAT checks
+each name against the requested wheels. It still probes the named module,
+reports failures and raises the original exception on import. An import
+needed by a strict module still fails the build. The cache distinguishes
+these choices.
+
 After a successful installation, SAT prints a warning on stderr for each
 dependency module that failed to import, including when reusing the cached
 component. It identifies the distribution and version when available,
@@ -219,6 +228,13 @@ exposes `termios.TIOCGWINSZ` so terminal size probes can handle an `OSError`.
 PTY creation and resource limit calls raise `ENOSYS`. The limited POSIX helpers
 are listed in [sat_posix.py](sat_posix.py). Importing the executor classes
 does not enable spawning processes or threads.
+
+The guest denies `subprocess.Popen` with `PermissionError` and sets
+`GIT_PYTHON_REFRESH=quiet` so GitPython can load its in-process APIs.
+`git.GIT_OK` is false. Commands requiring the Git executable remain unavailable.
+For trusted local fixtures, `git.Repo(path, odbt=git.GitDB)` can read objects
+without spawning Git. GitPython deprecates that backend for security and
+performance reasons. Avoid using it for untrusted repositories.
 
 The `ssl` module uses single-threaded OpenSSL 3.5.10. Use `SSLContext` and
 `MemoryBIO` for in-memory TLS with explicit trust roots. The default component

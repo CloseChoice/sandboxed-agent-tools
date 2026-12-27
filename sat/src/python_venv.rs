@@ -499,12 +499,17 @@ pub fn build(
     registry_name: Option<&str>,
     packages_dir: Option<&Path>,
     wheels_dir: Option<&Path>,
+    defer_import: &[String],
 ) -> Result<(Vec<u8>, crate::metadata::ToolMetadata)> {
     ensure!(
         crate::metadata::valid_name(name) && !crate::metadata::RESERVED.contains(&name),
         "invalid Python environment name"
     );
     let standalone = requirements.is_empty();
+    ensure!(
+        !standalone || defer_import.is_empty(),
+        "--defer-import requires a requested wheel"
+    );
     ensure!(
         !standalone || (registry_name.is_none() && packages_dir.is_none() && wheels_dir.is_none()),
         "package sources require at least one requirement"
@@ -620,6 +625,22 @@ pub fn build(
     };
     let cache = crate::config::home()?.join(".cache/python-venv");
     fs::create_dir_all(&cache)?;
+    // Validate before the cache lookup. A lenient build must never satisfy
+    // a later strict request for the same wheels, or vice versa.
+    let mut required = std::collections::BTreeSet::<String>::new();
+    if !standalone {
+        required = serde_json::from_slice(&fs::read(root.0.join("sources.json"))?)?;
+        for name in defer_import
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+        {
+            ensure!(
+                required.remove(name),
+                "--defer-import {name} is not a top-level module of a requested wheel"
+            );
+        }
+        normalized_requirements.push(format!("required:{}", serde_json::to_string(&required)?));
+    }
     let key = cache_key(
         &normalized_requirements,
         registry_name.unwrap_or("default"),
@@ -698,8 +719,6 @@ pub fn build(
             work.join("sat_package_resources.py"),
             include_str!("python_package_resources.py"),
         )?;
-        let required: std::collections::BTreeSet<String> =
-            serde_json::from_slice(&fs::read(root.0.join("sources.json"))?)?;
         let (direct, dependencies): (Vec<_>, Vec<_>) = modules
             .into_iter()
             .partition(|name| required.contains(name));

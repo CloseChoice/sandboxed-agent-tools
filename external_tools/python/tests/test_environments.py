@@ -119,9 +119,17 @@ for _ in range(2):
     else:
         raise AssertionError("broken import succeeded")
 """)
+    # A requested wheel can expose both an optional module and usable code.
+    explicit = "app-dist==1.0,helper-dist==1.0"
+    invoke(*args, explicit, "--replace", "--defer-import", "typo",
+           expect_error="not a top-level module")
+    for _ in range(2):
+        diagnostic = invoke(*args, explicit, "--replace", "--defer-import", "optional_gui", stderr=True)
+        assert "could not import optional_gui" in diagnostic and "missing_gui_toolkit" in diagnostic
+        invoke("mixed", "-c", "import usable_helper; assert usable_helper.VALUE == 42")
     # Same resolved wheels and name. A cached lenient environment must not
     # satisfy a new explicit request for the broken distribution.
-    invoke(*args, "app-dist==1.0,helper-dist==1.0", "--replace",
+    invoke(*args, explicit, "--replace",
            expect_error="missing_gui_toolkit")
     invoke("mixed", "-c", "import real_app; assert real_app.VALUE == 7")
     write_wheel(wheels, "needs_gui", {"needs_it.py": "import optional_gui\n"},
