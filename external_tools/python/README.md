@@ -211,11 +211,14 @@ under `wasi/` come from the python-wasi-recipes ports in `packages/cross/libffi`
 
 Both profiles use one virtual account named `sat` with user and group ID
 1000 and home `/home/sat`. The guest account database contains no host users.
+During initialization and execution, `socket.gethostname()` returns the fixed
+guest name `sat` without consulting the host or performing a network lookup.
 The native profile supports file descriptor flag queries through `fcntl`.
-File locking raises `ENOSYS`. Terminal operations raise `ENOTTY`. PTY creation
-and resource limit calls raise `ENOSYS`. The limited POSIX helpers are listed
-in [sat_posix.py](sat_posix.py). Importing the executor classes does not
-enable spawning processes or threads.
+File locking raises `ENOSYS`. Terminal helpers raise `ENOTTY`. The guest
+exposes `termios.TIOCGWINSZ` so terminal size probes can handle an `OSError`.
+PTY creation and resource limit calls raise `ENOSYS`. The limited POSIX helpers
+are listed in [sat_posix.py](sat_posix.py). Importing the executor classes
+does not enable spawning processes or threads.
 
 The `ssl` module uses single-threaded OpenSSL 3.5.10. Use `SSLContext` and
 `MemoryBIO` for in-memory TLS with explicit trust roots. The default component

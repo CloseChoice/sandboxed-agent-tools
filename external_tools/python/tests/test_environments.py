@@ -13,6 +13,7 @@ def fixture(folder):
             "assert sys.platform == 'wasi'\n"
             "BUILD_PATH = __file__\n"
             "import socket\n"
+            "assert socket.gethostname() == 'sat'\n"
             "try:\n"
             "    socket.getaddrinfo('snapshot.invalid', 443)\n"
             "except PermissionError:\n"

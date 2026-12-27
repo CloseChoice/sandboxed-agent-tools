@@ -60,7 +60,7 @@ _module("grp", struct_group=struct_group, getgrall=lambda: [_group()],
 _module("termios", error=OSError, tcgetattr=_no_tty, tcsetattr=_no_tty,
         tcdrain=_no_tty, tcflush=_no_tty, tcflow=_no_tty, tcsendbreak=_no_tty,
         tcgetwinsize=_no_tty, tcsetwinsize=_no_tty,
-        VINTR=0, VEOF=4, ECHO=8, TCSANOW=0, TCSADRAIN=1, TCSAFLUSH=2)
+        TIOCGWINSZ=0x5413, VINTR=0, VEOF=4, ECHO=8, TCSANOW=0, TCSADRAIN=1, TCSAFLUSH=2)
 _module("tty", tcgetattr=_no_tty, tcsetattr=_no_tty, setraw=_no_tty, setcbreak=_no_tty)
 _module("pty", STDIN_FILENO=0, STDOUT_FILENO=1, STDERR_FILENO=2, CHILD=0,
         openpty=_unsupported, fork=_unsupported, spawn=_unsupported)
@@ -69,9 +69,19 @@ _module("resource", error=OSError, RLIMIT_NOFILE=7, RLIM_INFINITY=-1,
         getrlimit=_unsupported, setrlimit=_unsupported, getrusage=_unsupported)
 
 
+# A stable guest name needs neither a host lookup nor a network handle.
+# Keep it identical during wheel initialization and later execution.
+import socket
+
+
+def _guest_hostname():
+    return "sat"
+
+
+socket.gethostname = _guest_hostname
+
 # WASI uses 1 for AF_INET. Use a distinct, unsupported family so importing
 # socketserver exposes its Unix classes without ever opening an IP socket.
-import socket
 if not hasattr(socket, "AF_UNIX"):
     socket.AF_UNIX = 3
 

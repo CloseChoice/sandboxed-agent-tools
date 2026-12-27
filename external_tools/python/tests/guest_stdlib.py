@@ -94,6 +94,20 @@ import asyncio
 import socket
 import socketserver
 
+assert socket.gethostname() == "sat"
+
+if "fcntl" in sys.modules:
+    import fcntl
+    import termios
+
+    # A window-size probe must take the caller's headless fallback.
+    try:
+        fcntl.ioctl(0, termios.TIOCGWINSZ, bytes(8))
+    except OSError:
+        pass
+    else:
+        raise AssertionError("unexpected terminal window")
+
 assert socket.AF_UNIX not in (socket.AF_INET, socket.AF_INET6, socket.AF_UNSPEC)
 assert socketserver.UnixStreamServer.address_family == socket.AF_UNIX
 try:
