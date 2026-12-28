@@ -43,9 +43,11 @@ def stage_component(stage, componentize, output, *, site=None, modules=(), depen
     if site is not None:
         if not all(name.isascii() and name.isidentifier() for name in (*modules, *dependencies)):
             raise ValueError("invalid guest import name")
+        # Only embed names. The componentizer already links the native code.
+        linked = sorted(p.relative_to(site).as_posix() for p in site.rglob("*.so") if p.is_file())
         source += f"""
 import sat_package_resources
-sat_package_resources.preload({list(modules)!r}, {list(dependencies)!r})
+sat_package_resources.preload({list(modules)!r}, {list(dependencies)!r}, {linked!r})
 """
     (stage / "app.py").write_text(source, encoding="utf-8")
     return [

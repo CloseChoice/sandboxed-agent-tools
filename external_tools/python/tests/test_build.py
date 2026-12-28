@@ -4,6 +4,7 @@ import importlib.util
 import io
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -17,6 +18,36 @@ spec.loader.exec_module(build)
 
 
 class BuildCacheTests(unittest.TestCase):
+    def test_lazy_linked_extensions_follow_the_package_search_path(self):
+        path = Path(__file__).resolve().parents[3] / "sat/src/python_package_resources.py"
+        spec = importlib.util.spec_from_file_location("sat_package_resources", path)
+        resources = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(resources)
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(sys, "path_hooks", sys.path_hooks.copy()), \
+                patch.object(sys, "path_importer_cache", {}):
+            resources.ROOT = tmp
+            pkg = Path(tmp) / "pkg"
+            pkg.mkdir()
+            (pkg / "sibling.py").touch()
+            find = importlib.machinery.PathFinder.find_spec
+            self.assertIsNotNone(find("pkg.sibling", [str(pkg)]))
+            self.assertIsNone(find("pkg.lazy", [str(pkg)]))
+
+            suffix = importlib.machinery.EXTENSION_SUFFIXES[0]
+            resources._install_linked_extensions(
+                ["pkg/lazy" + suffix, "pkg/native/__init__.so", "pkg/ignored.txt"])
+            importlib.invalidate_caches()
+            lazy = find("pkg.lazy", [str(pkg)])
+            self.assertIsInstance(lazy.loader, importlib.machinery.ExtensionFileLoader)
+            self.assertEqual(lazy.origin, "/1/pkg/lazy" + suffix)
+            self.assertTrue(lazy.has_location)
+            self.assertIsNone(find("lazy", [tmp]))
+            self.assertIsNone(find("pkg.ignored", [str(pkg)]))
+            self.assertIsNotNone(find("pkg.sibling", [str(pkg)]))
+            native = find("pkg.native", [str(pkg)])
+            self.assertEqual(native.submodule_search_locations, [str(pkg / "native")])
+
     def test_package_imports_are_only_staged_for_the_guest(self):
         with tempfile.TemporaryDirectory() as temporary:
             tmp = Path(temporary)
@@ -25,9 +56,13 @@ class BuildCacheTests(unittest.TestCase):
                 folder.mkdir()
             with patch.object(build, "TARGET", tmp / "target"):
                 cmd = build.stage_component(base, "componentize-py", "out")
+                (site / "sub").mkdir()
+                (site / "sub/lazy.so").touch()
                 other = build.stage_component(extra, "componentize-py", "out",
                                               site=site, modules=["sat_uninstalled_probe"])
                 self.assertEqual(cmd, other)
+                self.assertIn("sub/lazy.so", (extra / "app.py").read_text())
+                self.assertNotIn("sub/lazy.so", (base / "app.py").read_text())
                 self.assertTrue((extra / "app.py").read_text().startswith((base / "app.py").read_text()))
                 self.assertIn("sat_uninstalled_probe", (extra / "app.py").read_text())
                 self.assertNotIn("sat_uninstalled_probe", (base / "app.py").read_text())

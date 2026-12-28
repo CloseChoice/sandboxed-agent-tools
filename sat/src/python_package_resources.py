@@ -46,7 +46,61 @@ class _DeferredImports:
             raise error.with_traceback(None)
 
 
-def preload(names, dependencies):
+class _LinkedFinder(machinery.FileFinder):
+    """Resolve lazy imports of already-linked extensions by their linker paths."""
+
+    def __init__(self, path, modules):
+        super().__init__(path, (machinery.SourceFileLoader, machinery.SOURCE_SUFFIXES),
+                         (machinery.SourcelessFileLoader, machinery.BYTECODE_SUFFIXES))
+        self.modules = modules
+
+    def find_spec(self, fullname, target=None):
+        name = fullname.rpartition(".")[2]
+        entry = self.modules.get(name)
+        if entry is None:
+            return super().find_spec(fullname, target)
+        origin, package = entry
+        loader = machinery.ExtensionFileLoader(fullname, origin)
+        spec = machinery.ModuleSpec(fullname, loader, origin=origin, is_package=package)
+        spec.has_location = True
+        if package:
+            spec.submodule_search_locations.append(self.path + "/" + name)
+        return spec
+
+
+def _install_linked_extensions(paths):
+    # The package zip deliberately omits native code. componentize-py links
+    # each library once, under /1, but Python now searches /sat-packages.
+    # Preserve normal sys.path ordering and keep unrelated directories alone.
+    directories = {}
+    for path in paths:
+        folder, _, filename = path.rpartition("/")
+        for suffix in machinery.EXTENSION_SUFFIXES:
+            if filename.endswith(suffix):
+                name = filename[:-len(suffix)]
+                break
+        else:
+            continue
+        package = name == "__init__"
+        if package:
+            folder, _, name = folder.rpartition("/")
+        if not name.isidentifier():
+            continue
+        directory = ROOT + ("/" + folder if folder else "")
+        directories.setdefault(directory, {}).setdefault(name, (SITE + "/" + path, package))
+
+    if directories:
+        def linked_hook(path):
+            if path not in directories:
+                raise ImportError
+            return _LinkedFinder(path, directories[path])
+
+        sys.path_hooks.insert(0, linked_hook)
+        for directory in directories:
+            sys.path_importer_cache.pop(directory, None)
+
+
+def preload(names, dependencies, extensions):
     """Compile wheel source under its runtime filename, including nested code."""
     import importlib
     import os
@@ -105,6 +159,7 @@ def preload(names, dependencies):
         machinery.SourceFileLoader.source_to_code = original
         initializing = False
     install()
+    _install_linked_extensions(extensions)
 
 
 def install():
