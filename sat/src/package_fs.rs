@@ -19,7 +19,7 @@ const MAX_STDLIB: usize = 64 * MIB;
 // absolute paths (including inside native code) before the snapshot.
 const ROOTS: [&str; 2] = ["/sat-packages", "/1"];
 const MIB: usize = 1024 * 1024;
-const MAX_ARCHIVE: usize = 512 * MIB;
+pub(crate) const MAX_ARCHIVE: usize = 512 * MIB;
 
 pub(crate) fn append(component: &mut Vec<u8>, archive: &[u8]) -> Result<()> {
     append_section(component, SECTION, archive)
@@ -78,6 +78,35 @@ pub(crate) fn custom_section<'a>(component: &'a [u8], name: &str) -> Result<Opti
     Ok(found)
 }
 
+// Inspect the outer wheel archive without instantiating the component or
+// copying the full package tree. Standalone environments only ship stdlib.
+pub(crate) fn wheel_archive(component: &[u8]) -> Result<Option<ZipArchive<Cursor<&[u8]>>>> {
+    ensure!(
+        wasmparser::Parser::is_component(component),
+        "invalid Python component"
+    );
+    let Some(raw) = custom_section(component, SECTION)? else {
+        ensure!(
+            custom_section(component, STDLIB)?.is_some(),
+            "environment has no embedded package metadata; rebuild it with sat python-venv install --replace"
+        );
+        return Ok(None);
+    };
+    ensure!(raw.len() <= MAX_ARCHIVE, "package archive too large");
+    Ok(Some(checked_archive(Cursor::new(raw))?))
+}
+
+fn checked_archive<R: Read + std::io::Seek>(reader: R) -> Result<ZipArchive<R>> {
+    let mut archive = ZipArchive::new(reader)?;
+    ensure!(
+        archive.len() <= 65536
+            && !archive.has_duplicate_names()
+            && !archive.has_overlapping_files()?,
+        "invalid package archive"
+    );
+    Ok(archive)
+}
+
 #[derive(Default)]
 pub(crate) struct Packages {
     archives: Vec<ZipArchive<Cursor<Bytes>>>,
@@ -132,13 +161,7 @@ impl Packages {
 
     fn mount(&mut self, raw: &[u8], roots: &[&'static str]) -> Result<()> {
         ensure!(raw.len() <= MAX_ARCHIVE, "package archive too large");
-        let mut archive = ZipArchive::new(Cursor::new(Bytes::copy_from_slice(raw)))?;
-        ensure!(
-            archive.len() <= 65536
-                && !archive.has_duplicate_names()
-                && !archive.has_overlapping_files()?,
-            "invalid package archive"
-        );
+        let mut archive = checked_archive(Cursor::new(Bytes::copy_from_slice(raw)))?;
         let nodes = &mut self.nodes;
         let root = nodes.len();
         nodes.push(Node::Directory(BTreeMap::new()));

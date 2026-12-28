@@ -76,6 +76,10 @@ pub enum Action {
 
 #[derive(Subcommand)]
 pub enum PythonVenvAction {
+    /// List installed WASI Python environments.
+    List,
+    /// Print installed distributions as name==version, including dependencies.
+    Freeze { name: String },
     /// Build a WASI Python environment. Omit packages for the standalone profile.
     Install {
         requirements: Vec<String>,

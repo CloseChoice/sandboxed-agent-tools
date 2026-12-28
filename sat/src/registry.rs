@@ -102,12 +102,50 @@ pub fn load(home: &Path, name: &str) -> Result<runtime::LoadedTool> {
 
 pub fn load_for_run(home: &Path, name: &str, saved: &ToolSettings) -> Result<runtime::LoadedTool> {
     let dir = registered_tool_directory(home, name)?;
+    let (manifest, metadata) = read_manifest(&dir, name)?;
+    let wasm = verified_component(&dir, &manifest, saved)?;
+    runtime::LoadedTool::load_with_cache(&wasm, metadata, Some(&home.join(".cache")))
+}
+
+fn read_manifest(dir: &Path, name: &str) -> Result<(String, ToolMetadata)> {
     let manifest = fs::read_to_string(dir.join("tool.toml"))?;
     let metadata = ToolMetadata::parse(&manifest)?;
     ensure!(metadata.name == name, "registered tool name mismatch");
+    Ok((manifest, metadata))
+}
+
+fn verified_component(dir: &Path, manifest: &str, saved: &ToolSettings) -> Result<Vec<u8>> {
     let wasm = fs::read(dir.join("tool.wasm"))?;
-    check_identity(&dir, manifest.as_bytes(), &wasm, saved)?;
-    runtime::LoadedTool::load_with_cache(&wasm, metadata, Some(&home.join(".cache")))
+    check_identity(dir, manifest.as_bytes(), &wasm, saved)?;
+    Ok(wasm)
+}
+
+pub fn python_venv_names(home: &Path) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    for name in registered_tool_names(home)? {
+        let dir = registered_tool_directory(home, &name)?;
+        let (_, metadata) =
+            read_manifest(&dir, &name).with_context(|| format!("reading manifest for {name}"))?;
+        if metadata.description == crate::python_venv::DESCRIPTION {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+fn python_venv_manifest(dir: &Path, name: &str) -> Result<String> {
+    let (manifest, metadata) = read_manifest(dir, name)?;
+    ensure!(
+        metadata.description == crate::python_venv::DESCRIPTION,
+        "{name} is not a SAT Python environment"
+    );
+    Ok(manifest)
+}
+
+pub(crate) fn python_venv_component(home: &Path, name: &str) -> Result<Vec<u8>> {
+    let dir = registered_tool_directory(home, name)?;
+    let manifest = python_venv_manifest(&dir, name)?;
+    verified_component(&dir, &manifest, &ToolSettings::default())
 }
 
 const MIB: u64 = 1024 * 1024;
@@ -681,15 +719,7 @@ fn unregister_tool(name: &str, home: &Path, cwd: &Path, python_venv_only: bool) 
     fs::rename(&dir, &backup)?;
     if python_venv_only {
         // Earlier Python environments used the same description in their manifests.
-        let validate = || -> Result<()> {
-            let metadata = ToolMetadata::parse(&fs::read_to_string(backup.join("tool.toml"))?)?;
-            ensure!(
-                metadata.name == name && metadata.description == crate::python_venv::DESCRIPTION,
-                "{name} is not a SAT Python environment"
-            );
-            Ok(())
-        };
-        if let Err(error) = validate() {
+        if let Err(error) = python_venv_manifest(&backup, name) {
             fs::rename(&backup, &dir)?;
             return Err(error);
         }
@@ -834,6 +864,38 @@ mod archive_tests {
 #[cfg(test)]
 mod installation_tests {
     use super::*;
+
+    #[test]
+    fn python_environment_inspection_checks_name_type_and_receipt() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let home = home.path();
+        assert!(python_venv_names(home)?.is_empty());
+        for (name, description) in [
+            ("z-tests", crate::python_venv::DESCRIPTION),
+            ("python", "Standalone Python"),
+            ("a-tests", crate::python_venv::DESCRIPTION),
+        ] {
+            let dir = home.join("tools").join(name);
+            fs::create_dir_all(&dir)?;
+            let manifest = format!(
+                "name = '{name}'\nversion = '0.1.0'\nentrypoint = 'run'\ndescription = '{description}'\n"
+            );
+            fs::write(dir.join("tool.toml"), &manifest)?;
+            fs::write(dir.join("tool.wasm"), b"component")?;
+            fs::write(
+                dir.join(IDENTITY_FILE),
+                identity(manifest.as_bytes(), b"component"),
+            )?;
+        }
+        assert_eq!(python_venv_names(home)?, ["a-tests", "z-tests"]);
+        assert!(python_venv_component(home, "python").is_err());
+        assert!(python_venv_component(home, "missing").is_err());
+        assert!(python_venv_component(home, "../outside").is_err());
+        assert_eq!(python_venv_component(home, "a-tests")?, b"component");
+        fs::write(home.join("tools/a-tests/tool.wasm"), b"changed")?;
+        assert!(python_venv_component(home, "a-tests").is_err());
+        Ok(())
+    }
 
     #[test]
     fn permission_review_binds_both_installed_files() -> Result<()> {

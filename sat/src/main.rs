@@ -100,6 +100,20 @@ async fn run() -> Result<()> {
             python_venv::warn_deferred_imports(&bytes);
         }
         Action::PythonVenv {
+            command: PythonVenvAction::List,
+        } => {
+            for name in registry::python_venv_names(&home)? {
+                println!("{name}");
+            }
+        }
+        Action::PythonVenv {
+            command: PythonVenvAction::Freeze { name },
+        } => {
+            for pin in python_venv::freeze(&home, &name)? {
+                println!("{pin}");
+            }
+        }
+        Action::PythonVenv {
             command: PythonVenvAction::Remove { name },
         } => {
             registry::unregister_python_venv(&name, &home, &cwd)?;

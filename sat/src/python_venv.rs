@@ -131,6 +131,107 @@ const PIP_TARGET: &[&str] = &[
 ];
 pub(crate) const DESCRIPTION: &str = "Python environment built for WASI.";
 
+/// Read the installed snapshot, including transitive dependencies. Do not
+/// consult the index or import any Python code to discover versions.
+pub fn freeze(home: &Path, name: &str) -> Result<Vec<String>> {
+    let component = crate::registry::python_venv_component(home, name)?;
+    frozen_packages(&component).with_context(|| format!("reading packages in {name}"))
+}
+
+fn frozen_packages(component: &[u8]) -> Result<Vec<String>> {
+    use std::io::Read;
+    let Some(mut archive) = crate::package_fs::wheel_archive(component)? else {
+        return Ok(Vec::new());
+    };
+    let mut pins = std::collections::BTreeMap::new();
+    let mut expanded = 0u64;
+    for index in 0..archive.len() {
+        let file = archive.by_index(index)?;
+        expanded = expanded.saturating_add(file.size());
+        ensure!(
+            expanded <= crate::package_fs::MAX_ARCHIVE as u64,
+            "expanded package archive too large"
+        );
+        let path = std::str::from_utf8(file.name_raw())?;
+        let Some(root) = path.strip_suffix(".dist-info/METADATA") else {
+            continue;
+        };
+        if root.contains('/') {
+            continue; // Vendored distributions are not installed at the site root.
+        }
+        let size = file.size();
+        ensure!(size <= 8 * 1024 * 1024, "wheel metadata too large");
+        let mut metadata = String::new();
+        file.take(size + 1).read_to_string(&mut metadata)?;
+        ensure!(
+            metadata.len() as u64 == size,
+            "incorrect wheel metadata size"
+        );
+        let (name, version) = distribution_identity(&metadata)?;
+        let key = name
+            .split(['-', '_', '.'])
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("-")
+            .to_ascii_lowercase();
+        ensure!(
+            pins.insert(key, format!("{name}=={version}")).is_none(),
+            "duplicate distribution {name}"
+        );
+    }
+    ensure!(
+        !pins.is_empty(),
+        "package archive contains no distribution metadata"
+    );
+    Ok(pins.into_values().collect())
+}
+
+fn distribution_identity(metadata: &str) -> Result<(&str, &str)> {
+    let mut name = None;
+    let mut version = None;
+    for line in metadata.lines().take_while(|line| !line.is_empty()) {
+        let Some((header, value)) = line.split_once(':') else {
+            continue;
+        };
+        if header.eq_ignore_ascii_case("Name") {
+            ensure!(
+                name.replace(value.trim()).is_none(),
+                "duplicate distribution name"
+            );
+        } else if header.eq_ignore_ascii_case("Version") {
+            ensure!(
+                version.replace(value.trim()).is_none(),
+                "duplicate distribution version"
+            );
+        }
+    }
+    let name = name.context("missing distribution name")?;
+    let version = version.context("missing distribution version")?;
+    // The output may be used directly as a requirements file. Never emit
+    // options, URLs, markers, comments or terminal escapes from a wheel.
+    ensure!(
+        name.as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+            && name
+                .as_bytes()
+                .last()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
+        "invalid distribution name"
+    );
+    ensure!(
+        !version.is_empty()
+            && version
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".+!-_".contains(&b)),
+        "invalid distribution version"
+    );
+    Ok((name, version))
+}
+
 fn python() -> &'static str {
     if cfg!(windows) { "python" } else { "python3" }
 }
@@ -780,6 +881,74 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn component_with_metadata(entries: &[(&str, &str)]) -> Result<Vec<u8>> {
+        use std::io::{Cursor, Write};
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for &(name, contents) in entries {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())?;
+            zip.write_all(contents.as_bytes())?;
+        }
+        let mut component = wat::parse_str("(component)")?;
+        crate::package_fs::append(&mut component, &zip.finish()?.into_inner())?;
+        Ok(component)
+    }
+
+    #[test]
+    fn freeze_reads_only_top_level_metadata_and_sorts_by_project() -> Result<()> {
+        let component = component_with_metadata(&[
+            (
+                "Zebra-2.dist-info/METADATA",
+                "Name: Zebra\r\nVersion: 2\r\n",
+            ),
+            (
+                "alpha_pkg-1.dist-info/METADATA",
+                "name: alpha.pkg\nVersion: 1!1.0rc1+sdk.34\n\nName: ignored",
+            ),
+            (
+                "alpha/vendor/other.dist-info/METADATA",
+                "Name: other\nVersion: 99",
+            ),
+            ("startup.pth", "import bad_module"),
+        ])?;
+        assert_eq!(
+            frozen_packages(&component)?,
+            ["alpha.pkg==1!1.0rc1+sdk.34", "Zebra==2"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn freeze_rejects_bad_metadata_and_duplicate_projects() -> Result<()> {
+        for metadata in [
+            "Name: demo\n\nVersion: 1",
+            "Name: --index-url\nVersion: 2",
+            "Name: demo\nVersion: 1 --extra-index-url",
+            "Name: demo\nVersion: 1\nVersion: 2",
+        ] {
+            let bytes = component_with_metadata(&[("demo-1.dist-info/METADATA", metadata)])?;
+            assert!(frozen_packages(&bytes).is_err());
+        }
+        let bytes = component_with_metadata(&[
+            ("a_b-1.dist-info/METADATA", "Name: a-b\nVersion: 1"),
+            ("a_b-2.dist-info/METADATA", "Name: A_B\nVersion: 2"),
+        ])?;
+        assert!(frozen_packages(&bytes).is_err());
+        assert!(frozen_packages(b"bad").is_err());
+        assert!(frozen_packages(&wat::parse_str("(component)")?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn standalone_environment_has_no_pins() -> Result<()> {
+        use std::io::Write;
+        let mut component = wat::parse_str("(component)")?;
+        let mut stdlib = tempfile::NamedTempFile::new()?;
+        stdlib.write_all(b"stdlib")?;
+        crate::package_fs::append_stdlib(&mut component, stdlib.reopen()?)?;
+        assert!(frozen_packages(&component)?.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn cached_import_warnings_are_single_line_and_use_the_original_file() -> Result<()> {

@@ -14,6 +14,19 @@ the SDK 34 inputs fall back to the portable PyPI builder, which needs
 venv/pip and may need network access. That builder lacks exception handling
 and some SDK 34 libc symbols, so it cannot load every native wheel.
 
+List installed environment names and export all pinned distributions,
+including transitive dependencies, from an environment named `numpy-tests`.
+
+```sh
+sat python-venv list
+sat python-venv freeze numpy-tests > requirements.txt
+```
+
+These commands read local manifests and embedded wheel metadata without
+running guest code. An environment built without packages produces an empty
+file. The output records versions only. It does not include wheel hashes,
+registry settings or import status.
+
 Standalone Python is the zero-package case of the same builder used by
 `sat python-venv install`. SAT embeds the trusted build script, guest code,
 HTTP adapter, WIT definitions and staged WASI extensions at Cargo build time.
