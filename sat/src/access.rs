@@ -7,6 +7,9 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+// Reserved for invocation scratch when the registry is read-only.
+pub(crate) const SCRATCH_PREFIX: &str = ".sat-guest-tmp-";
+
 const MAX_GLOB_FILES: usize = 128;
 const MAX_GLOB_ENTRIES: usize = 65_536;
 
@@ -275,27 +278,52 @@ impl Access {
         Ok(())
     }
 
-    pub fn denied(&self, path: &Path, write: bool) -> bool {
-        // Registry metadata and compiled native cache entries are trusted host state.
-        // Even a broad ancestor grant must never expose them to a component.
-        if path.starts_with(&self.protected_home) {
-            return true;
+    // The private WASI mount shadows any broad / grant. Explicit mounts
+    // at or below /tmp still win, including read-only single files.
+    pub(crate) fn private_tmp_relative<'a>(&self, guest: &'a str) -> Option<&'a Path> {
+        let relative = Path::new(guest).strip_prefix("/tmp").ok()?;
+        if self
+            .grants
+            .iter()
+            .any(|g| g.guest != "/" && Path::new(guest).starts_with(&g.guest))
+        {
+            return None;
         }
+        Some(relative)
+    }
+
+    pub(crate) fn denied_relative(&self, relative: &Path, write: bool) -> bool {
         let patterns = if write {
             &self.deny_write
         } else {
             &self.deny_read
         };
-        let matches_relative = |relative: &Path| {
-            relative
-                .ancestors()
-                .any(|p| !p.as_os_str().is_empty() && patterns.is_match(p))
-        };
+        relative
+            .ancestors()
+            .any(|p| !p.as_os_str().is_empty() && patterns.is_match(p))
+    }
+
+    pub fn denied(&self, path: &Path, write: bool) -> bool {
+        // Registry metadata and compiled native cache entries are trusted host state.
+        // Even a broad ancestor grant must never expose them to a component.
+        if path.starts_with(&self.protected_home)
+            || path.components().any(|c| {
+                c.as_os_str()
+                    .as_encoded_bytes()
+                    .starts_with(SCRATCH_PREFIX.as_bytes())
+            })
+        {
+            return true;
+        }
+        let matches_relative = |relative: &Path| self.denied_relative(relative, write);
         let matches_root = |root: &Path, directory: bool| {
             if directory {
                 path.strip_prefix(root).is_ok_and(matches_relative)
             } else {
-                root == path && path.file_name().is_some_and(|name| patterns.is_match(name))
+                root == path
+                    && path
+                        .file_name()
+                        .is_some_and(|name| matches_relative(Path::new(name)))
             }
         };
         self.exclusion_roots
@@ -436,6 +464,27 @@ mod tests {
         }
         apply_permission_overrides(&args, &mut settings)?;
         Access::for_invocation(&settings, &cwd.join("registry"), cwd)
+    }
+
+    #[test]
+    fn scratch_respects_exclusions_and_nested_mounts() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let settings = FilePermissions {
+            read: vec![format!("{}::/tmp/input", temp.path().display())],
+            deny_write: vec!["private".into()],
+            ..Default::default()
+        };
+        let access = Access::new(&settings, &temp.path().join("registry"), temp.path())?;
+        assert!(access.private_tmp_relative("/tmp/input/data").is_none());
+        assert!(access.private_tmp_relative("/tmp2").is_none());
+        let path = access.private_tmp_relative("/tmp/private/data").unwrap();
+        assert!(access.denied_relative(path, true));
+        assert!(!access.denied_relative(path, false));
+        // Even a host grant to the parent cannot expose scratch from
+        // another invocation running with a read-only registry.
+        let scratch = temp.path().join(format!("{SCRATCH_PREFIX}abc/data"));
+        assert!(access.authorize(&scratch, false).is_err());
+        Ok(())
     }
 
     #[test]

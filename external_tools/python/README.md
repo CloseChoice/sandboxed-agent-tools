@@ -218,6 +218,24 @@ libraries are unsupported. The WASI calling convention and file-lock helpers
 under `wasi/` come from the python-wasi-recipes ports in `packages/cross/libffi`,
 `packages/sat-cpython-ctypes` and `packages/sat-cpython-fcntl`.
 
+### Temporary files
+
+SAT gives each invocation a private, writable `/tmp`. Python's `tempfile`
+uses it automatically. SAT deletes the backing directory when the invocation
+ends. A forced process termination can leave files behind. The virtual root
+`/` exposes mount points without granting access to the host root.
+
+An explicit mount at `/tmp` replaces this directory. With `-- --read /tmp`,
+guest `/tmp` becomes read-only. Use `-- --read /tmp::/host_tmp` to read host
+files at `/host_tmp` while keeping private scratch space. Only use
+`-- --write /tmp::/host_tmp` if you intend to allow changes to host files.
+More specific mounts such as `-- --read /tmp/input.csv` keep their permissions.
+
+For environments containing Hypothesis, SAT points its example database at
+`/tmp/.hypothesis` when private storage is available. To reuse examples across
+runs, create a dedicated host directory and pass
+`-- --write /absolute/host/directory::/.hypothesis`. That mount takes precedence.
+
 Both profiles use one virtual account named `sat` with user and group ID
 1000 and home `/home/sat`. The guest account database contains no host users.
 During initialization and execution, `socket.gethostname()` returns the fixed

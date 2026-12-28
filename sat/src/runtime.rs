@@ -605,13 +605,30 @@ impl LoadedTool {
                 .grants
                 .iter()
                 .map(|g| &g.guest)
-                .chain(guest_cwd.iter())
+                .chain(guest_cwd.iter().filter(|path| path.as_str() != "/"))
             {
                 ensure!(
                     path != "/" && !packages.contains(path),
                     "guest path {path} overlaps the read-only package mount"
                 );
             }
+        }
+        // Drop the store and all its directory handles before removing the scratch directory.
+        let scratch = crate::grants::configure_tmp(&mut wasi, &access, home)?;
+        // Hypothesis normally stores examples relative to the Python snapshot's
+        // cwd (/). Respect explicit database mounts and keep the default ephemeral.
+        if scratch.is_some()
+            && self.packages.as_ref().is_some_and(|fs| {
+                fs.mounts.iter().any(|&(root, id)| {
+                    root == "/sat-packages" && fs.lookup(id, "hypothesis/configuration.py").is_ok()
+                })
+            })
+            && !access
+                .grants
+                .iter()
+                .any(|g| g.guest == "/.hypothesis" || g.guest.starts_with("/.hypothesis/"))
+        {
+            wasi.env("HYPOTHESIS_STORAGE_DIRECTORY", "/tmp/.hypothesis");
         }
         let single_file_preopens = crate::grants::configure_preopens(&mut wasi, &access)?;
         let mut store = Store::new(

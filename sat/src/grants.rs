@@ -18,6 +18,41 @@ use wasmtime_wasi::{
     filesystem::{File, FsPerms, OpenMode, WasiFilesystemCtxView},
 };
 
+/// Keep the backing directory in the protected registry. Even a grant to
+/// the host temporary directory must not expose another invocation's files.
+pub fn configure_tmp(
+    wasi: &mut WasiCtxBuilder,
+    access: &Access,
+    home: &Path,
+) -> Result<Option<tempfile::TempDir>> {
+    if let Some(grant) = access.grants.iter().find(|g| g.guest == "/tmp") {
+        if !grant.write {
+            eprintln!(
+                "warning: a read-only mount at /tmp replaces the guest's private writable /tmp. \
+                 To keep it writable, mount the host directory elsewhere, e.g. --read /tmp::/host_tmp. \
+                 Use --write /tmp::/host_tmp only if you intend to allow host writes."
+            );
+        }
+        return Ok(None);
+    }
+
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(crate::access::SCRATCH_PREFIX);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let scratch = builder
+        .tempdir_in(home)
+        // Read-only installations still need scratch. Access::denied hides
+        // these directories from all host grants, including aliases of /tmp.
+        .or_else(|_| builder.tempdir())
+        .context("creating private guest /tmp")?;
+    wasi.preopened_dir(scratch.path(), "/tmp", FsPerms::ReadWrite)?;
+    Ok(Some(scratch))
+}
+
 pub fn configure_preopens(
     wasi: &mut WasiCtxBuilder,
     access: &Access,
@@ -61,7 +96,7 @@ fn normalize_guest_path(path: &str) -> Result<String> {
 #[derive(Clone)]
 pub(crate) enum Mount {
     File(File),
-    WorkingDirectory,
+    SyntheticDirectory,
     Package(usize),
 }
 
@@ -75,6 +110,8 @@ fn directory_stat() -> types::DescriptorStat {
         status_change_timestamp: None,
     }
 }
+
+type RootEntries = std::vec::IntoIter<types::DirectoryEntry>;
 
 struct FilesystemHostView;
 
@@ -104,10 +141,10 @@ impl RuntimeState {
             .is_ok()
     }
 
-    fn is_working_directory_mount(&self, fd: &Resource<types::Descriptor>) -> bool {
+    fn is_synthetic_directory_mount(&self, fd: &Resource<types::Descriptor>) -> bool {
         matches!(
             self.table.get(&Resource::<Mount>::new_borrow(fd.rep())),
-            Ok(Mount::WorkingDirectory)
+            Ok(Mount::SyntheticDirectory)
         )
     }
 
@@ -130,7 +167,7 @@ impl RuntimeState {
             .ok()
             .and_then(|s| match s {
                 Mount::File(f) => Some(f.clone()),
-                Mount::WorkingDirectory | Mount::Package(_) => None,
+                Mount::SyntheticDirectory | Mount::Package(_) => None,
             })
     }
 
@@ -159,9 +196,13 @@ impl preopens::Host for RuntimeState {
             let r = self.table.push(Mount::File(file.clone()))?;
             dirs.push((Resource::new_own(r.rep()), path.clone()));
         }
-        if let Some(path) = &self.guest_cwd {
-            let r = self.table.push(Mount::WorkingDirectory)?;
-            dirs.push((Resource::new_own(r.rep()), path.clone()));
+        // Provide directory metadata even without host grants. Never shadow
+        // a real mount, including /tmp when that happens to be the cwd.
+        for path in std::iter::once("/").chain(self.guest_cwd.as_deref()) {
+            if !dirs.iter().any(|(_, mounted)| mounted == path) {
+                let r = self.table.push(Mount::SyntheticDirectory)?;
+                dirs.push((Resource::new_own(r.rep()), path.to_owned()));
+            }
         }
         if let Some(fs) = &self.packages {
             for &(root, id) in &fs.mounts {
@@ -298,6 +339,37 @@ impl HostDescriptor for RuntimeState {
         if let Some(id) = self.package_id(&fd) {
             let entries = self.package_fs()?.entries(id)?;
             return Ok(Resource::new_own(self.table.push(entries)?.rep()));
+        }
+        if self.is_synthetic_directory_mount(&fd)
+            && self
+                .descriptor_paths
+                .get(&fd.rep())
+                .is_some_and(|p| p == "/")
+        {
+            // Only list direct mount points. Never enumerate the host root.
+            let mut entries = Vec::new();
+            for (path, descriptor) in &self.granted_descriptors {
+                let name = path.trim_start_matches('/');
+                if name.is_empty()
+                    || name.contains('/')
+                    || self.authorize_guest_path(path, false).is_err()
+                {
+                    continue;
+                }
+                let type_ = match descriptor {
+                    GrantedDescriptor::Virtual(Mount::File(_)) => {
+                        types::DescriptorType::RegularFile
+                    }
+                    _ => types::DescriptorType::Directory,
+                };
+                entries.push(types::DirectoryEntry {
+                    name: name.into(),
+                    type_,
+                });
+            }
+            return Ok(Resource::new_own(
+                self.table.push(entries.into_iter())?.rep(),
+            ));
         }
         self.require_native_descriptor(&fd)?;
         self.authorize_descriptor(&fd, false)?;
@@ -501,6 +573,13 @@ impl HostDescriptor for RuntimeState {
         self.authorize_relative_guest_path(&new_fd, &new_path, true)?;
         let old_resolved = self.resolve_guest_path(&fd, &old_path)?;
         let new_resolved = self.resolve_guest_path(&new_fd, &new_path)?;
+        // A rename across this boundary could move a host directory into
+        // automatic cleanup, or move excluded host children into scratch.
+        let in_tmp =
+            |path: &ResolvedGuestPath| self.access.private_tmp_relative(&path.guest_path).is_some();
+        if old_resolved.as_ref().is_some_and(in_tmp) != new_resolved.as_ref().is_some_and(in_tmp) {
+            return Err(ErrorCode::CrossDevice.into());
+        }
         let (old_fd, old_path, old_temporary, _) =
             self.open_resolved_descriptor(fd, old_path, old_resolved)?;
         let (new_fd, new_path, new_temporary, _) =
@@ -648,6 +727,12 @@ impl HostDirectoryEntryStream for RuntimeState {
     ) -> FsResult<Option<types::DirectoryEntry>> {
         if let Ok(entries) = self
             .table
+            .get_mut(&Resource::<RootEntries>::new_borrow(stream.rep()))
+        {
+            return Ok(entries.next());
+        }
+        if let Ok(entries) = self
+            .table
             .get_mut(&Resource::<Entries>::new_borrow(stream.rep()))
         {
             return self
@@ -680,6 +765,15 @@ impl HostDirectoryEntryStream for RuntimeState {
     }
 
     fn drop(&mut self, stream: Resource<types::DirectoryEntryStream>) -> wasmtime::Result<()> {
+        if self
+            .table
+            .get(&Resource::<RootEntries>::new_borrow(stream.rep()))
+            .is_ok()
+        {
+            self.table
+                .delete(Resource::<RootEntries>::new_own(stream.rep()))?;
+            return Ok(());
+        }
         if self
             .table
             .get(&Resource::<Entries>::new_borrow(stream.rep()))
@@ -715,7 +809,7 @@ impl RuntimeState {
                 self.table.push(Mount::Package(id))?.rep(),
             ));
         }
-        if self.is_working_directory_mount(&fd) {
+        if self.is_synthetic_directory_mount(&fd) {
             Self::require_mount_self_path(&path)?;
             if oflags.intersects(types::OpenFlags::CREATE | types::OpenFlags::TRUNCATE)
                 || flags.intersects(
@@ -725,7 +819,7 @@ impl RuntimeState {
                 return Err(ErrorCode::NotPermitted.into());
             }
             return Ok(Resource::new_own(
-                self.table.push(Mount::WorkingDirectory)?.rep(),
+                self.table.push(Mount::SyntheticDirectory)?.rep(),
             ));
         }
         if let Some(mut file) = self.mounted_file(&fd) {
@@ -781,7 +875,7 @@ impl RuntimeState {
             let id = fs.lookup(root, &path)?;
             return Ok(fs.stat(id));
         }
-        if self.is_working_directory_mount(&fd) {
+        if self.is_synthetic_directory_mount(&fd) {
             Self::require_mount_self_path(&path)?;
             return Ok(directory_stat());
         }
@@ -811,7 +905,7 @@ impl RuntimeState {
             let id = fs.lookup(root, &path)?;
             return Ok(Packages::hash(id));
         }
-        if self.is_working_directory_mount(&fd) {
+        if self.is_synthetic_directory_mount(&fd) {
             Self::require_mount_self_path(&path)?;
             return Ok(types::MetadataHashValue {
                 lower: fd.rep() as u64,
@@ -973,8 +1067,15 @@ impl RuntimeState {
                 Ok(())
             };
         }
-        // The synthetic cwd has directory metadata, but confers no access to children.
-        if !write && self.guest_cwd.as_deref() == Some(guest_path) {
+        if let Some(relative) = self.access.private_tmp_relative(guest_path) {
+            return if self.access.denied_relative(relative, write) {
+                Err(ErrorCode::NotPermitted.into())
+            } else {
+                Ok(())
+            };
+        }
+        // Synthetic directories confer no access to children.
+        if !write && (guest_path == "/" || self.guest_cwd.as_deref() == Some(guest_path)) {
             return Ok(());
         }
         let host = self
@@ -1049,10 +1150,10 @@ impl RuntimeState {
                 guest_path == *p
                     || (!matches!(
                         descriptor,
-                        GrantedDescriptor::Virtual(Mount::WorkingDirectory)
+                        GrantedDescriptor::Virtual(Mount::SyntheticDirectory)
                     ) && guest_path.starts_with(&format!("{}/", p.trim_end_matches('/'))))
             })
-            .max_by_key(|(p, r)| (r.writable(), p.len()))
+            .max_by_key(|(p, _)| p.len())
             .ok_or(ErrorCode::NotPermitted)?;
         let relative_path = guest_path
             .strip_prefix(grant_guest_path)
@@ -1119,17 +1220,5 @@ impl RuntimeState {
             Some(rep),
             Some(resolved_path.guest_path),
         ))
-    }
-}
-
-impl GrantedDescriptor {
-    fn writable(&self) -> bool {
-        match self {
-            Self::Native(types::Descriptor::Dir(d)) => d.perms == FsPerms::ReadWrite,
-            Self::Native(types::Descriptor::File(f)) | Self::Virtual(Mount::File(f)) => {
-                f.perms == FsPerms::ReadWrite
-            }
-            Self::Virtual(Mount::WorkingDirectory | Mount::Package(_)) => false,
-        }
     }
 }
