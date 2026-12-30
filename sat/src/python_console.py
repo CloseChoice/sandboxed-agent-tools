@@ -53,9 +53,20 @@ class Console(code.InteractiveConsole):
         else:
             raise NameError(root)
         for attr in attrs:
-            value = inspect.getattr_static(value, attr)
-            if isinstance(value, (staticmethod, classmethod)):
+            receiver = value
+            value = inspect.getattr_static(receiver, attr)
+            # Bind only known method descriptors. General getattr() here
+            # would execute properties merely because the user typed Tab.
+            if type(value) is staticmethod:
                 value = value.__func__
+            elif type(value) is classmethod:
+                cls = receiver if isinstance(receiver, type) else type(receiver)
+                value = types.MethodType(value.__func__, cls)
+            elif (type(value) in (types.FunctionType, types.MethodDescriptorType,
+                                  types.WrapperDescriptorType)
+                  and not isinstance(receiver, type)
+                  and inspect.getattr_static(type(receiver), attr, None) is value):
+                value = value.__get__(receiver, type(receiver))
         return value
 
     def complete(self, word):
@@ -127,12 +138,14 @@ class Console(code.InteractiveConsole):
         self.inputs[-1] = source
         linecache.cache[filename] = (len(source), None, source.splitlines(True), filename)
         line = source.strip()
-        if "\n" not in line and (line.startswith("%") or line.endswith("?")):
+        target = line.removesuffix("??" if line.endswith("??") else "?").strip()
+        query = line.endswith("?") and all(part.isidentifier() for part in target.split("."))
+        if "\n" not in line and (line.startswith("%") or query):
             try:
                 if line.startswith("%"):
                     self.magic(line)
                 else:
-                    self.describe(line.rstrip("?").strip(), line.endswith("??"))
+                    self.describe(target, line.endswith("??"))
             except Exception:
                 self.showtraceback()
             return False
@@ -147,7 +160,10 @@ class Console(code.InteractiveConsole):
             self.number += 1
             self.filename = f"<In [{self.number}]>"
             self.inputs.append("")
-        self.push(line if line.strip() else "")
+        # A whitespace-only line can finish an auto-indented block. If
+        # Python still needs input, retain the exact text (e.g. in a string).
+        if self.push("" if line.isspace() else line) and line.isspace():
+            self.buffer[-1] = line
 
     def execute(self, line):
         # The component's -c handler creates a fresh __main__ per call. Keep
