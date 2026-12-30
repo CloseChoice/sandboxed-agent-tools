@@ -23,12 +23,12 @@ def setUpModule():
     global TEMP
     TEMP = tempfile.TemporaryDirectory()
     unittest.addModuleCleanup(TEMP.cleanup)
-    root = Path(TEMP.name)
+    root = Path(TEMP.name) / "registry"
     home = Path(os.environ.get("SAT_HOME", Path.home() / ".sat"))
     archive = os.environ.get("SAT_CONSOLE_ARCHIVE")
     if archive:
         subprocess.run([*COMMAND, "register", str(Path(archive).resolve())],
-                       input=b"[]\n" * 5 + b"unset\n", cwd=root,
+                       input=b"[]\n" * 5 + b"unset\n", cwd=TEMP.name,
                        env=environment(), check=True, timeout=180)
     else:
         shutil.copytree(home / "tools/python", root / "tools/python")
@@ -37,7 +37,7 @@ def setUpModule():
 
 
 def environment(history=False):
-    return dict(os.environ, SAT_HOME=TEMP.name, SAT_BINARY=str(SAT), TERM="xterm-256color",
+    return dict(os.environ, SAT_HOME=str(Path(TEMP.name) / "registry"), SAT_BINARY=str(SAT), TERM="xterm-256color",
                 SAT_PYTHON_HISTORY="1" if history else "0", SAT_CONSOLE_SECRET="host-only")
 
 
@@ -114,7 +114,9 @@ class Session(unittest.TestCase):
         self.assertIn("Out[1]:\n", self.console("list(range(60))"))
 
     def test_pretty_print_cycle(self):
-        self.assertIn("[[...]]", self.console("a=[]", "a.append(a)", "a"))
+        out = self.console("a=[]", "a.append(a)", "a", "a[0] is a")
+        self.assertRegex(out, r"Out\[3\]: .*(Recursion|\.\.\.)")
+        self.assertIn("Out[4]: True", out)
 
     def test_syntax_error_recovers(self):
         out = self.console("x=40", "x = )", "x + 2", error="SyntaxError")
@@ -153,6 +155,25 @@ class Session(unittest.TestCase):
         out = self.console("class Adder:", "    def add(self, x, y=1):", "        return x+y",
                            "", "a = Adder()", "a.add?")
         self.assertIn("a.add(x, y=1)", out)
+
+    def test_classmethod_signature_omits_class(self):
+        out = self.console("class Thing:", "    @classmethod", "    def make(cls, size):",
+                           "        pass", "", "Thing.make?")
+        self.assertIn("Thing.make(size)", out)
+
+    def test_unbound_method_signature_keeps_receiver(self):
+        out = self.console("class Thing:", "    def run(self, size):", "        pass", "", "Thing.run?")
+        self.assertIn("Thing.run(self, size)", out)
+
+    def test_static_method_keeps_first_argument(self):
+        out = self.console("class Thing:", "    @staticmethod", "    def run(size):",
+                           "        pass", "", "Thing().run(4)", "Thing.run?")
+        self.assertIn("Thing.run(size)", out)
+
+    def test_inspection_does_not_evaluate_properties(self):
+        out = self.console("calls=[]", "class Thing:", "    @property", "    def size(self):",
+                           "        calls.append(1)", "", "x = Thing()", "x.size?", "calls")
+        self.assertIn("Out[5]: []", out)
 
     def test_inspect_python_source(self):
         out = self.console("def f(x):", "    return x * 42", "", "f??")
@@ -204,6 +225,14 @@ class Session(unittest.TestCase):
         out = self.console(f"open({str(path)!r}).read()", "1+1", error="Error")
         self.assertNotIn("host-only", out)
         self.assertIn("Out[2]: 2", out)
+
+    def test_registry_stays_private_even_with_ancestor_grant(self):
+        path = Path(TEMP.name) / "registry/private"
+        path.write_text("host-only")
+        out = self.console("open('/parent/registry/private').read()", "6*7",
+                           args=("--", "--read", f"{TEMP.name}::/parent"), error="PermissionError")
+        self.assertNotIn("host-only", out)
+        self.assertIn("Out[2]: 42", out)
 
     def test_read_only_file_stays_unchanged(self):
         path = Path(TEMP.name) / "data.txt"
@@ -311,6 +340,11 @@ class Terminal(unittest.TestCase):
         lines = self.shell([("import math\r", "In [2]:"), ("math.sqr\t(81)\r", "In [3]:")])
         self.assertIn("Out[2]: 9.0", lines[-1])
 
+    def test_instance_method_hint_omits_receiver(self):
+        lines = self.shell([("items=[]\r", "In [2]:"), ("items.append(1)\r", "In [3]:")])
+        self.assertIn("items.append(object, /)", lines[-1])
+        self.assertNotIn("items.append(self,", lines[-1])
+
     def test_list_ambiguous_names(self):
         lines = self.shell([("berry_one, berry_two = 1, 2\r", "In [2]:"),
                             ("berry_\t\t", "berry_two"), ("\x15berry_one\r", "In [3]:")])
@@ -350,7 +384,7 @@ class Terminal(unittest.TestCase):
 
     def test_history_skips_space_prefixed_commands(self):
         self.shell([("24 + 18\r", "In [2]:"), (" 123456\r", "In [3]:")], history=True)
-        text = (Path(TEMP.name) / "python-history/python.txt").read_text()
+        text = (Path(TEMP.name) / "registry/python-history/python.txt").read_text()
         self.assertIn("24 + 18", text)
         self.assertNotIn("123456", text)
 

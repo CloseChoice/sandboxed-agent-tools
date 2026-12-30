@@ -208,6 +208,8 @@ jobs:
           mkdir -p external_tools/python/dist
           cp release-assets/python.tar external_tools/python/dist/python.tar
           python3 external_tools/python/tests/test_stdlib.py --skip-build --require-native --sat sat/target/debug/sat
+          SAT_BINARY="$PWD/sat/target/debug/sat" SAT_CONSOLE_ARCHIVE="$PWD/release-assets/python.tar" \
+            python3 external_tools/python/tests/test_console_contract.py -v
           python3 external_tools/python/tests/test_http.py --sat sat/target/debug/sat
           python3 external_tools/python/tests/test_environments.py --sat sat/target/debug/sat
 
