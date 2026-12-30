@@ -29,11 +29,37 @@ In [3]: _ / len(numbers)
 Out[3]: 4.0
 ```
 
-A blank line finishes a multiline block. Use `In[2]` to recall the source
-and `Out[2]` to recall the value. History stays in the guest for this session.
-Use `exit()`, `quit()` or Ctrl-D to leave. The console uses CPython's standard
-interactive interpreter with numbered prompts. IPython magics and completion
-are unavailable.
+Use the same console in a named environment by running its name with no
+arguments, for example `sat numpy-tests`. Python executes inside one WASI
+instance for the whole session, including completion and inspection.
+
+| Key or command | Action |
+| --- | --- |
+| Tab, then Tab again | Complete a name or dotted attribute, then list matches |
+| Up / Down, Ctrl-R | Recall previous inputs or search backwards |
+| Left / Right | Move the cursor within the current line |
+| `len(` | Show a signature hint when available |
+| `len?`, `function??` | Read documentation or show available Python source |
+| `%who`, `%history` | List user names or previous inputs in this session |
+| `%time sum(range(100))` | Run once and print elapsed time |
+| `%timeit sum(range(100))` | Run repeatedly and report time per loop |
+| `_`, `In[2]`, `Out[2]` | Recall the last result, input 2 or its result |
+
+The terminal editor colors prompts and Python syntax, suggests indentation
+and pretty-prints results. Press Enter on a blank continuation line to finish
+a block. Ctrl-C cancels input while editing. Interrupting executing Python
+can end the session. Use `exit()`, `quit()` or Ctrl-D to leave.
+Piped input uses the simpler line reader. Completion and inspection accept
+names and dotted attributes. Dynamic attributes and native source may be
+unavailable. Use `%timeit` only with code you intend to run many times.
+
+History stays in memory by default. To enable history across terminal
+sessions for a particular invocation, use `SAT_PYTHON_HISTORY=1 sat python`.
+The host saves up to 1,000 entries per tool in plain text under
+`$SAT_HOME/python-history/` (normally `~/.sat/python-history/`). The editor
+skips entries beginning with whitespace. Avoid recording secrets. The guest
+receives a recalled command when you submit it. The history file itself
+requires the same file grants as any other host file.
 
 The console connects to terminal input and output. File and network access
 use the usual SAT grants, for example `sat python -- --read /path/to/data`.

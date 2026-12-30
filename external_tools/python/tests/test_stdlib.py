@@ -37,6 +37,22 @@ print("unreachable")
         assert fragment in output, output
     assert "unreachable" not in output
     assert "Out[1]:" not in output
+    session = invoke("python", data=b"""def area(width, height=2):
+    'Area of a rectangle.'
+    return width * height
+
+area?
+area??
+%time area(6)
+%timeit area(3)
+%who
+%history
+{'numbers': list(range(50))}
+""")
+    for fragment in ("Signature: area(width, height=2)", "Area of a rectangle.",
+                     "Source:\n", "return width * height", "Wall time:", "per loop",
+                     "4: %time area(6)", "Out[8]:\n"):
+        assert fragment in session, session
     assert invoke("python", "-c", "import sys; print(sys.stdin.read())",
                   data=b"private").strip() == ""
 

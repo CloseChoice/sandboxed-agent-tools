@@ -18,6 +18,7 @@ mod http;
 
 pub mod metadata;
 mod extension_scope;
+mod python_console;
 pub mod python_venv;
 
 pub mod registry;

@@ -10,7 +10,7 @@ use serde_json::{Value as Json, json};
 use std::num::NonZeroUsize;
 use std::{
     collections::BTreeSet,
-    io::{Read, Write},
+    io::{IsTerminal, Read, Write},
     net::SocketAddr,
     path::Path,
 };
@@ -332,6 +332,12 @@ impl LoadedTool {
             .any(|(n, t)| n == name && matches!(t, Type::Option(_)))
     }
 
+    fn is_python(&self) -> bool {
+        (self.metadata.name == "python"
+            || self.metadata.description == crate::python_venv::DESCRIPTION)
+            && self.metadata.exactly_one_of == ["code", "script", "module"]
+    }
+
     pub fn command(&self) -> Result<Command> {
         let mut cmd = Command::new(self.metadata.name.clone())
             .about(self.metadata.description.clone())
@@ -343,9 +349,8 @@ impl LoadedTool {
                     .action(ArgAction::SetTrue)
                     .help("Print structured output/help"),
             );
-        if self.metadata.name == "python" {
-            cmd = cmd
-                .before_help("Run sat python without arguments for an interactive WASI console.");
+        if self.is_python() {
+            cmd = cmd.before_help("Run without arguments for an interactive WASI console.");
         }
         if self.metadata.stdin.is_some() {
             cmd = cmd.arg(
@@ -457,12 +462,23 @@ impl LoadedTool {
         }
         // Use the registered Python component and its normal -c entry point.
         // Only a bare Python invocation gets live stdio, never ordinary scripts.
-        let console = args.is_empty() && self.metadata.name == "python";
+        let console = args.is_empty() && self.is_python();
+        let editor = console
+            && std::io::stdin().is_terminal()
+            && std::env::var("TERM").as_deref() != Ok("dumb");
         let console_args;
         let args = if console {
             console_args = [
                 "--code".to_owned(),
-                include_str!("python_console.py").to_owned(),
+                if editor {
+                    include_str!("python_console.py").to_owned()
+                } else {
+                    concat!(
+                        include_str!("python_console.py"),
+                        "\nsys._sat_console.run()"
+                    )
+                    .into()
+                },
             ];
             &console_args[..]
         } else {
@@ -745,6 +761,35 @@ impl LoadedTool {
         } else {
             Json::Array(output)
         };
+        if editor {
+            // Each request re-enters the same WASI instance. The editor never
+            // imports a package or evaluates the current line on the host.
+            let code = self
+                .params
+                .iter()
+                .position(|(name, _)| name == "code")
+                .context("missing Python code parameter")?;
+            let runtime = tokio::runtime::Handle::current();
+            let mut params = params;
+            return tokio::task::block_in_place(|| {
+                crate::python_console::edit(home, &self.metadata.name, &mut |action, text| {
+                    let source = format!(
+                        "import sys; sys._sat_console.request({}, {})",
+                        json!(action),
+                        json!(text)
+                    );
+                    params[code] = Val::Option(Some(Box::new(Val::String(source))));
+                    runtime.block_on(f.call_async(&mut store, &params, &mut results))?;
+                    let [value] = results.as_slice() else {
+                        bail!("expected a Python console result")
+                    };
+                    let Json::String(reply) = tool_output(value, false)? else {
+                        bail!("expected a Python console string")
+                    };
+                    Ok(serde_json::from_str(&reply)?)
+                })
+            });
+        }
         if !json && let Json::String(text) = &result {
             if console || self.metadata.verbatim_output {
                 print!("{text}");

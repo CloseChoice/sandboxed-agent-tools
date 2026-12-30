@@ -43,6 +43,7 @@ tempfile = "3"
 tar = "0.4"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+rustyline = { version = "17", default-features = false, features = ["with-file-history"] }
 
 [build-dependencies]
 wasmparser = { version = "0.263", default-features = false }
