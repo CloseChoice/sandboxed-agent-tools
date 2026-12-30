@@ -15,7 +15,13 @@ async fn main() -> std::process::ExitCode {
             if let Some(status) = error.downcast_ref::<sandboxed_agent_tools::runtime::ToolExit>() {
                 return std::process::ExitCode::from(status.0 as u8);
             }
-            eprintln!("Error: {error:#}");
+            if let Some(message) =
+                error.downcast_ref::<sandboxed_agent_tools::runtime::ToolMessage>()
+            {
+                eprintln!("{message}");
+            } else {
+                eprintln!("Error: {error:#}");
+            }
             std::process::ExitCode::FAILURE
         }
     }

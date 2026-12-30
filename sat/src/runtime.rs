@@ -54,6 +54,17 @@ impl std::fmt::Display for ToolExit {
 }
 impl std::error::Error for ToolExit {}
 
+/// A guest diagnostic for text mode, separate from SAT's own errors.
+#[derive(Debug)]
+pub struct ToolMessage(String);
+
+impl std::fmt::Display for ToolMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for ToolMessage {}
+
 pub struct RuntimeState {
     pub(crate) max_io_size: NonZeroUsize,
     pub(crate) packages: Option<std::sync::Arc<crate::package_fs::Packages>>,
@@ -703,18 +714,17 @@ impl LoadedTool {
             }
             return Ok(());
         }
+        let json = matches.get_flag("json");
         let mut output = results
             .iter()
-            .map(component_value_to_json)
+            .map(|value| tool_output(value, json))
             .collect::<Result<Vec<_>>>()?;
         let result = if output.len() == 1 {
             output.remove(0)
         } else {
             Json::Array(output)
         };
-        if !matches.get_flag("json")
-            && let Json::String(text) = &result
-        {
+        if !json && let Json::String(text) = &result {
             if self.metadata.verbatim_output {
                 print!("{text}");
             } else {
@@ -788,6 +798,28 @@ fn parse_argument_value(ty: &Type, text: &str) -> Result<Val> {
     })
 }
 
+fn tool_output(value: &Val, json: bool) -> Result<Json> {
+    // A WIT result's error string is already formatted by the guest. Keep
+    // structured errors and explicit --json output on the JSON path.
+    if !json
+        && let Val::Result(Err(Some(error))) = value
+        && let Val::String(text) = error.as_ref()
+        && !text.is_empty()
+    {
+        // Keep layout without letting a diagnostic send terminal commands.
+        let mut message = String::with_capacity(text.len());
+        for ch in text.strip_suffix('\n').unwrap_or(text).chars() {
+            if ch.is_control() && !matches!(ch, '\n' | '\t') {
+                message.extend(ch.escape_default());
+            } else {
+                message.push(ch);
+            }
+        }
+        return Err(ToolMessage(message).into());
+    }
+    component_value_to_json(value)
+}
+
 fn component_value_to_json(v: &Val) -> Result<Json> {
     Ok(match v {
         Val::String(s) => json!(s),
@@ -830,6 +862,42 @@ fn component_value_to_json(v: &Val) -> Result<Json> {
 #[cfg(test)]
 mod imported_tool_tests {
     use super::*;
+
+    #[test]
+    fn text_errors_preserve_python_diagnostics() {
+        let text = "before\nTraceback (most recent call last):\n  File \"test.py\", line 3\nValueError: café\\n\n";
+        let result = Val::Result(Err(Some(Box::new(Val::String(text.into())))));
+        let error = tool_output(&result, false).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<ToolMessage>().unwrap().to_string(),
+            text.strip_suffix('\n').unwrap()
+        );
+        assert_eq!(
+            tool_output(&result, true).unwrap_err().to_string(),
+            format!("tool error: {}", json!(text))
+        );
+    }
+
+    #[test]
+    fn text_errors_keep_indentation_but_escape_terminal_controls() {
+        let result = Val::Result(Err(Some(Box::new(Val::String("\tcode\x1b[2J".into())))));
+        assert_eq!(
+            tool_output(&result, false).unwrap_err().to_string(),
+            "\tcode\\u{1b}[2J"
+        );
+    }
+
+    #[test]
+    fn structured_errors_and_successful_strings_keep_their_types() {
+        let structured = Val::Record(vec![("code".into(), Val::U32(7))]);
+        let error = Val::Result(Err(Some(Box::new(structured))));
+        assert_eq!(
+            tool_output(&error, false).unwrap_err().to_string(),
+            r#"tool error: {"code":7}"#
+        );
+        let ok = Val::Result(Ok(Some(Box::new(Val::String("ok\n".into())))));
+        assert_eq!(tool_output(&ok, false).unwrap(), json!("ok\n"));
+    }
 
     #[test]
     fn bounded_io_limit_in_kib() {
