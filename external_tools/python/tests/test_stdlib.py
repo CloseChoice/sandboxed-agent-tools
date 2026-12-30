@@ -76,6 +76,8 @@ def check(sat, require_native=False):
         invoke("register", ROOT / "dist/python.tar", data=b"[]\n" * 5 + b"unset\n")
         assert "code" in invoke("python", "--help")
         check_console(invoke)
+        subprocess.run([sys.executable, str(TESTS / "test_script_cli.py"), "-v"],
+                       env=dict(env, SAT_TEST_PYTHON_VENV=""), check=True)
         invoke("python", "script.py", "-c", "pass", ok=False)
         assert run("print(1 + 2)").strip() == "3"
         assert "stdlib and waits passed" in run((TESTS / "guest_stdlib.py").read_text())
