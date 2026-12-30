@@ -14,6 +14,34 @@ the SDK 34 inputs fall back to the portable PyPI builder, which needs
 venv/pip and may need network access. That builder lacks exception handling
 and some SDK 34 libc symbols, so it cannot load every native wheel.
 
+## Interactive console
+
+Run `sat python` with no arguments to start one Python session inside WASI.
+For example, enter the following at the numbered prompts.
+
+```text
+In [1]: numbers = [2, 4, 6]
+
+In [2]: sum(numbers)
+Out[2]: 12
+
+In [3]: _ / len(numbers)
+Out[3]: 4.0
+```
+
+A blank line finishes a multiline block. Use `In[2]` to recall the source
+and `Out[2]` to recall the value. History stays in the guest for this session.
+Use `exit()`, `quit()` or Ctrl-D to leave. The console uses CPython's standard
+interactive interpreter with numbered prompts. IPython magics and completion
+are unavailable.
+
+The console connects to terminal input and output. File and network access
+use the usual SAT grants, for example `sat python -- --read /path/to/data`.
+The guest's temporary files disappear on exit. Use `-c`, `-m` or a script
+path for noninteractive execution.
+
+## Python environments
+
 List installed environment names and export all pinned distributions,
 including transitive dependencies, from an environment named `numpy-tests`.
 

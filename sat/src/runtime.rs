@@ -343,6 +343,10 @@ impl LoadedTool {
                     .action(ArgAction::SetTrue)
                     .help("Print structured output/help"),
             );
+        if self.metadata.name == "python" {
+            cmd = cmd
+                .before_help("Run sat python without arguments for an interactive WASI console.");
+        }
         if self.metadata.stdin.is_some() {
             cmd = cmd.arg(
                 Arg::new("stdin")
@@ -451,6 +455,19 @@ impl LoadedTool {
             );
             return Ok(());
         }
+        // Use the registered Python component and its normal -c entry point.
+        // Only a bare Python invocation gets live stdio, never ordinary scripts.
+        let console = args.is_empty() && self.metadata.name == "python";
+        let console_args;
+        let args = if console {
+            console_args = [
+                "--code".to_owned(),
+                include_str!("python_console.py").to_owned(),
+            ];
+            &console_args[..]
+        } else {
+            args
+        };
         let matches = if self.metadata.cli_passthrough {
             // Upstream parses every tool argument, including --help and --version.
             Command::new("internal")
@@ -579,7 +596,11 @@ impl LoadedTool {
             wasi.stdin(MemoryInputPipe::new(input.unwrap_or_default().into_bytes()));
         }
         // Result-returning guests can mirror output here for trap diagnostics.
-        wasi.stdout(stdout.clone()).stderr(stderr.clone());
+        if console {
+            wasi.inherit_stdio();
+        } else {
+            wasi.stdout(stdout.clone()).stderr(stderr.clone());
+        }
         let report_trap = || {
             // Diagnostics must not corrupt JSON or mask the original trap.
             let mut diagnostics = std::io::stderr().lock();
@@ -725,7 +746,7 @@ impl LoadedTool {
             Json::Array(output)
         };
         if !json && let Json::String(text) = &result {
-            if self.metadata.verbatim_output {
+            if console || self.metadata.verbatim_output {
                 print!("{text}");
             } else {
                 println!("{text}");

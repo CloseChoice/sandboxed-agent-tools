@@ -13,6 +13,34 @@ ROOT = TESTS.parent
 LOGGER = Path.home() / ".codex/skills/sat/scripts/run_sat.py"
 
 
+def check_console(invoke):
+    assert "In [1]:" in invoke("python")  # EOF without a command
+    output = invoke("python", data=b"""x = 21
+def twice(n):
+    return n * 2
+
+twice(x)
+_ + 1
+Out[3]
+In[1]
+1 / 0
+if !
+x
+name = input("Name? ")
+Ada
+name
+exit()
+print("unreachable")
+""")
+    for fragment in ("   ...:", "Out[3]: 42", "Out[4]: 43", "Out[5]: 42",
+                     "Out[6]: 'x = 21'", "Out[9]: 21", "Name? ", "Out[11]: 'Ada'"):
+        assert fragment in output, output
+    assert "unreachable" not in output
+    assert "Out[1]:" not in output
+    assert invoke("python", "-c", "import sys; print(sys.stdin.read())",
+                  data=b"private").strip() == ""
+
+
 def check(sat, require_native=False):
     with tempfile.TemporaryDirectory(prefix="sat-python-") as temporary:
         project = Path(temporary)
@@ -31,7 +59,7 @@ def check(sat, require_native=False):
 
         invoke("register", ROOT / "dist/python.tar", data=b"[]\n" * 5 + b"unset\n")
         assert "code" in invoke("python", "--help")
-        invoke("python", ok=False)
+        check_console(invoke)
         invoke("python", "script.py", "-c", "pass", ok=False)
         assert run("print(1 + 2)").strip() == "3"
         assert "stdlib and waits passed" in run((TESTS / "guest_stdlib.py").read_text())
