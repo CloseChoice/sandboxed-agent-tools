@@ -16,8 +16,8 @@ mod package_fs;
 
 mod http;
 
-pub mod metadata;
 mod extension_scope;
+pub mod metadata;
 mod python_console;
 pub mod python_venv;
 

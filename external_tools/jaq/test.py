@@ -30,7 +30,9 @@ def check(build=True):
         print('jaq: registered and compiled', flush=True)
         def parity(args, data=b'', grants=()):
             native = subprocess.run([str(NATIVE), *args], input=data, cwd=base,
-                                    env={'PWD': str(base)}, capture_output=True, timeout=30)
+                                    # Mirror only SAT's guest defaults, never the host environment.
+                                    env={'HOME': '/home/sat', 'PWD': str(base)},
+                                    capture_output=True, timeout=30)
             guest = sat(args, data, grants)
             assert guest.returncode == native.returncode, (args, guest, native)
             assert guest.stdout == native.stdout, (args, guest.stdout, native.stdout, guest.stderr)
