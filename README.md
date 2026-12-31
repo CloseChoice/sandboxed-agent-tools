@@ -59,10 +59,10 @@ The Linux x86_64 installer downloads GitHub Release assets and verifies their
 SHA-256 checksums.
 
 Install SAT and all five default tools from a release with published assets.
-This example pins `v0.1.0`.
+This example pins `v0.1.3`.
 
 ```sh
-tag=v0.1.0
+tag=v0.1.3
 curl -fsSL "https://github.com/CloseChoice/sandboxed-agent-tools/releases/download/$tag/install.sh" | bash -s -- --version "$tag" default-tools
 ```
 

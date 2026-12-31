@@ -50,7 +50,7 @@ esac
 
 if [[ "$version" == latest ]]; then
     release_url=$(curl -fsSL -o /dev/null -w '%{url_effective}' "$repo/releases/latest") ||
-        fail "no latest stable release found; specify --version with the release tag (for example, v0.1.0-rc.1)"
+        fail "no latest stable release found; specify --version with a published release tag"
     version="${release_url##*/}"
 fi
 version="${version#v}"

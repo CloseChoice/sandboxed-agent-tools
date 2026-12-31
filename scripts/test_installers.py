@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 import zipfile
 
@@ -161,6 +162,23 @@ $settings = Get-Content -Raw $env:SAT_PARAMETERS_FILE | ConvertFrom-Json -AsHash
                 self.assertEqual(len(calls), 5)
                 for name in ["python", "jaq", "code", "markitdown", "ripgrep"]:
                     self.assertTrue(any(name + ".tar" in line for line in calls))
+
+    def test_documented_release_downloads_current_host_and_all_selected_tools(self):
+        version = tomllib.loads((ROOT / "sat/Cargo.toml").read_text())["package"]["version"]
+        tag = f"v{version}"
+        self.assertIn(f"tag={tag}", (ROOT / "README.md").read_text().splitlines())
+        tools = tomllib.loads((ROOT / "external_tools/release-tools.toml").read_text())["tools"]
+        target = PLATFORMS["linux-x64"]
+        host = f"sat-{version}-{target}.tar.gz"
+        (self.fixtures / f"sat-{VERSION}-{target}.tar.gz").rename(self.fixtures / host)
+        sums = self.fixtures / "SHA256SUMS"
+        sums.write_text(sums.read_text().replace(f"sat-{VERSION}-{target}.tar.gz", host))
+
+        result, _ = self.run_installer("bash", "default-tools", version=tag, platform="linux-x64")
+        self.assert_ok(result)
+        assets = ["SHA256SUMS", host, *(f"{name}.tar" for name in tools)]
+        self.assertCountEqual(self.download_log.read_text().splitlines(),
+                              [f"{REPO}/releases/download/{tag}/{name}" for name in assets])
 
     def test_explicit_unix_platforms(self):
         for platform, target in PLATFORMS.items():
