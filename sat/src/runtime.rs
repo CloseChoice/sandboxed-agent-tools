@@ -350,7 +350,10 @@ impl LoadedTool {
                     .help("Print structured output/help"),
             );
         if self.is_python() {
-            cmd = cmd.before_help("Run without arguments for an interactive WASI console.");
+            cmd = cmd.before_help(
+                "Run without arguments for an interactive WASI console.\n\
+                 Arguments after a script, -c CODE or -m MODULE go to Python. Put SAT grants last, after --.",
+            );
         }
         if self.metadata.stdin.is_some() {
             cmd = cmd.arg(
@@ -372,6 +375,9 @@ impl LoadedTool {
                     .allow_hyphen_values(true)
                     .trailing_var_arg(true);
             }
+            if self.is_python() && spec.name == "script" {
+                arg = arg.num_args(1..).trailing_var_arg(true);
+            }
             cmd = cmd.arg(arg);
         }
         for (name, spec) in &self.metadata.options {
@@ -391,6 +397,9 @@ impl LoadedTool {
                 if spec.take_remaining {
                     arg = arg.num_args(1..).allow_hyphen_values(true);
                 }
+            }
+            if self.is_python() && name == "code" {
+                arg = arg.num_args(1..).allow_hyphen_values(true);
             }
             cmd = cmd.arg(arg);
         }
@@ -516,12 +525,30 @@ impl LoadedTool {
                 .clone()
                 .or_else(|| matches.get_one::<String>(name).cloned())
         });
+        // Installed Python components expose scalar code/script parameters.
+        // Use their -c entry point for the launcher, including pre-existing venvs.
+        // Keep user text in a data channel, never interpolate argv into source.
+        let launch = if self.is_python() && !console {
+            ["script", "code"].into_iter().find_map(|mode| {
+                let values = matches.get_many::<String>(mode)?;
+                Some((mode, values.map(String::as_str).collect::<Vec<_>>()))
+            })
+        } else {
+            None
+        };
         let params = self
             .params
             .iter()
             .map(|(n, t)| {
                 if self.metadata.cli_passthrough {
                     return Ok(Val::List(args.iter().cloned().map(Val::String).collect()));
+                }
+                if launch.is_some() {
+                    match n.as_str() {
+                        "code" => return parse_argument_value(t, include_str!("python_launch.py")),
+                        "script" => return Ok(Val::Option(None)),
+                        _ => {}
+                    }
                 }
                 if self.metadata.stdin.as_ref() == Some(n)
                     && let Some(text) = &input
@@ -574,6 +601,9 @@ impl LoadedTool {
         wasi.max_io_size(max_io_size);
         // This guest path grants no filesystem authority.
         wasi.env("HOME", "/home/sat");
+        if let Some(request) = &launch {
+            wasi.env("SAT_PYTHON_LAUNCH", serde_json::to_string(request)?);
+        }
         let tcp_endpoints = settings.tcp_endpoints.clone();
         let tcp_listeners = settings.tcp_listeners.clone();
         wasi.allow_tcp(!tcp_endpoints.is_empty() || !tcp_listeners.is_empty())
@@ -630,13 +660,17 @@ impl LoadedTool {
             wasi.env("PWD", &path).inherit_stdin();
             Some(path)
         } else {
-            // Module-style commands can use the current directory when it is
-            // already visible via explicit grants.
-            if self
-                .metadata
-                .options
-                .iter()
-                .any(|(name, option)| option.take_remaining && matches.contains_id(name))
+            // A relative script can be granted on its own. A synthetic cwd
+            // anchors its name without granting access to the parent or siblings.
+            let relative_script =
+                matches!(&launch, Some(("script", args)) if !args[0].starts_with('/'));
+            let mut synthetic = None;
+            if launch.is_some()
+                || self
+                    .metadata
+                    .options
+                    .iter()
+                    .any(|(name, option)| option.take_remaining && matches.contains_id(name))
             {
                 let path = crate::access::convert_to_guest_path(cwd)?;
                 if access
@@ -644,9 +678,19 @@ impl LoadedTool {
                     .is_some_and(|host| access.authorize(&host, false).is_ok())
                 {
                     wasi.env("PWD", path);
+                } else if relative_script
+                    && access.grants.iter().any(|grant| {
+                        grant
+                            .guest
+                            .strip_prefix(&path)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                    })
+                {
+                    wasi.env("PWD", &path);
+                    synthetic = Some(path);
                 }
             }
-            None
+            synthetic
         };
         if let Some(packages) = &self.packages {
             for path in access

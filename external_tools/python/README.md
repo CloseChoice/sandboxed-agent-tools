@@ -14,6 +14,31 @@ the SDK 34 inputs fall back to the portable PyPI builder, which needs
 venv/pip and may need network access. That builder lacks exception handling
 and some SDK 34 libc symbols, so it cannot load every native wheel.
 
+## Scripts and arguments
+
+Use the same commands with `python` or a named environment. From a project
+directory containing `main.py` and `helper.py`, run
+
+```sh
+sat python main.py arg1 --flag -- --read "$PWD"
+sat python -c 'import sys; print(sys.argv)' arg1 --flag
+sat python -m main arg1 --flag -- --read "$PWD"
+```
+
+The first command sets `sys.argv` to `['main.py', 'arg1', '--flag']`.
+The second uses `'-c'` as the first entry. Options after the script path,
+code or module name belong to Python, including `--help` and `--json`.
+For SAT's JSON output, put `--json` before the script, `-c` or `-m`.
+SAT removes the final permission suffix (such as `-- --read "$PWD"`).
+
+Scripts search their own directory first for imports. With the directory
+grant, `import helper` can load `helper.py` and `import helpers` can load a
+local `helpers/__init__.py`. These files stay in the project. Grant only
+`--read "$PWD/main.py"` if the script needs no other project files.
+For `-c` and `-m`, grant the current directory to import from it.
+Paths mapped with `--read "$PWD::/project"` are available under the guest
+name, for example `sat python /project/main.py -- --read "$PWD::/project"`.
+
 ## Interactive console
 
 Run `sat python` with no arguments to start one Python session inside WASI.

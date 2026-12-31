@@ -78,7 +78,6 @@ def check(sat, require_native=False):
         check_console(invoke)
         subprocess.run([sys.executable, str(TESTS / "test_script_cli.py"), "-v"],
                        env=dict(env, SAT_TEST_PYTHON_VENV=""), check=True)
-        invoke("python", "script.py", "-c", "pass", ok=False)
         assert run("print(1 + 2)").strip() == "3"
         assert "stdlib and waits passed" in run((TESTS / "guest_stdlib.py").read_text())
         home = project / "scratch"
@@ -149,7 +148,7 @@ unittest.main()
         run("raise SystemExit(2)", ok=False)
         run("raise SystemExit(0)")
         assert "True" in run("import os; print('SAT_PYTHON_SECRET' not in os.environ)")
-        assert json.loads(invoke("python", "-c", "print('hello')", "--json")) == "hello\n"
+        assert json.loads(invoke("python", "--json", "-c", "print('hello')")) == "hello\n"
         assert "stdlib helpers passed" in run(r'''
 import collections, configparser, difflib, heapq, html.parser, importlib.abc
 import importlib.machinery, pkgutil, shlex, sys, sysconfig
