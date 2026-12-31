@@ -37,7 +37,12 @@ def check(build=True):
             assert guest.returncode == native.returncode, (args, guest, native)
             assert guest.stdout == native.stdout, (args, guest.stdout, native.stdout, guest.stderr)
             # Path-independent errors and help/version must match byte-for-byte too.
-            assert guest.stderr == native.stderr, (args, guest.stderr, native.stderr)
+            stderr = guest.stderr
+            if LOGGER.exists() and guest.returncode:
+                # The local SAT logger appends its own report after relaying stderr.
+                marker = f"SAT FAILED (exit {guest.returncode})\nCommand: sat jaq ".encode()
+                stderr = stderr.partition(marker)[0]
+            assert stderr == native.stderr, (args, stderr, native.stderr)
             return guest
         for args, data in [
             (['--help'], b''), (['--version'], b''),
