@@ -3,7 +3,18 @@
 CPython 3.14 in a WASI component, built from [app.py](app.py) and
 [wit/world.wit](wit/world.wit) with pinned `componentize-py==0.25.0`.
 The Linux x86-64 release embeds a patched WASI SDK 34 componentizer.
-Local wheels can be built offline with host Python 3 and pip. Package code
+SAT resolves wheels in Rust using `pep508_rs` and `resolvo`. With the
+bundled builder, `sat python-venv install` works without host Python, pip
+or uv. By default, SAT checks wasiwheels.org
+first and queries PyPI for pure Python wheels only when that project has
+no compatible wheel on the WASI index. An explicit `[python]` section
+in `SAT_HOME/sat.toml` or a named registry disables this implicit fallback.
+Remote indexes must serve HTTPS Simple API HTML with SHA-256 wheel
+links on the same origin (PyPI may use files.pythonhosted.org). SAT checks
+each hash before reading wheel metadata. Source builds of packages and
+direct URL dependencies are disabled.
+
+Use `--wheels-dir` with exact pins for offline package resolution. Package code
 runs in the WASI guest. SAT stages its bundled executable in private scratch
 only on a cache miss. Set `SAT_BUILD_TMP` to an executable filesystem if the
 system temporary directory is mounted with `noexec`.
@@ -11,7 +22,7 @@ system temporary directory is mounted with `noexec`.
 `SAT_COMPONENTIZE_PY` still overrides the bundled builder when it points
 to a trusted componentize-py 0.25.0 installation. Source builds without
 the SDK 34 inputs fall back to the portable PyPI builder, which needs
-venv/pip and may need network access. That builder lacks exception handling
+host Python, `uv` and network access on first setup. That builder lacks exception handling
 and some SDK 34 libc symbols, so it cannot load every native wheel.
 
 ## Scripts and arguments
@@ -107,10 +118,10 @@ file. The output records versions only. It does not include wheel hashes,
 registry settings or import status.
 
 Standalone Python is the zero-package case of the same builder used by
-`sat python-venv install`. SAT embeds the trusted build script, guest code,
+`sat python-venv install`. SAT embeds the guest code,
 HTTP adapter, WIT definitions and staged WASI extensions at Cargo build time.
 The wheel resolver supplies an isolated guest site directory when requested.
-The host invokes the build script with Python isolated mode. Package imports
+The Rust host invokes the trusted componentizer directly. Package imports
 and startup hooks run inside WASI. During that snapshot, Python socket
 operations raise `PermissionError` before libc can cache a builder network
 handle. This covers Python audit events, including IPv6 socket probes and
@@ -129,8 +140,8 @@ An import with two possible extension providers and no shared provider
 still produces a build error naming both.
 The original wheels stay unchanged. Some universal pure-Python wheels
 include optional native helpers. SAT omits `.so` (including numeric versions),
-`.pyd`, `.dll`, `.dylib` and `.exe` helpers from the temporary pure wheel
-before installation and bundling, updates its RECORD and drops obsolete
+`.pyd`, `.dll`, `.dylib` and `.exe` helpers when staging pure wheels,
+updates the staged RECORD and drops obsolete
 RECORD signatures. Such helpers cannot run in the guest. WASI wheels still
 require core Wasm extension headers.
 Use `sat python-venv install` with `--replace` to rebuild old environments.

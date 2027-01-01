@@ -24,6 +24,8 @@ struct Registry {
     index_url_env: Option<String>,
     #[serde(default)]
     extra_index_urls: Vec<String>,
+    #[serde(skip)]
+    pure_fallback: bool,
 }
 struct Scratch(PathBuf);
 impl Drop for Scratch {
@@ -33,9 +35,11 @@ impl Drop for Scratch {
 }
 
 fn scratch() -> Result<Scratch> {
-    let base = std::env::var_os("SAT_BUILD_TMP")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+    let base = std::path::absolute(
+        std::env::var_os("SAT_BUILD_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir),
+    )?;
     fs::create_dir_all(&base)?;
     for n in 0..20 {
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
@@ -74,6 +78,7 @@ fn default_registry(home: &Path) -> Result<Registry> {
         index_url: Some(DEFAULT_INDEX.to_owned()),
         index_url_env: None,
         extra_index_urls: vec![],
+        pure_fallback: true,
     }))
 }
 
@@ -84,6 +89,7 @@ fn registry(name: &str, local_catalog: bool) -> Result<Registry> {
             index_url: Some("https://pypi.org/simple".into()),
             index_url_env: None,
             extra_index_urls: vec![],
+            pure_fallback: false,
         });
     }
     let text = fs::read_to_string(&path).with_context(|| {
@@ -119,16 +125,10 @@ fn resolve_registry(mut item: Registry) -> Result<Registry> {
     Ok(item)
 }
 
-const PIP_TARGET: &[&str] = &[
-    "--platform",
-    "wasip2_sdk34_wasm32",
-    "--python-version",
-    "3.14",
-    "--implementation",
-    "cp",
-    "--abi",
-    "cp314",
-];
+mod index;
+mod resolve;
+mod wheels;
+
 pub(crate) const DESCRIPTION: &str = "Python environment built for WASI.";
 
 /// Read the installed snapshot, including transitive dependencies. Do not
@@ -340,28 +340,37 @@ fn builder() -> Result<(PathBuf, PathBuf)> {
         if let Some(parent) = root.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut create = Command::new(python());
+        let mut create = Command::new("uv");
         clean_bootstrap_env(&mut create);
-        create.args(["-m", "venv"]).arg(&root);
-        run(&mut create, "componentize-py builder environment setup")?;
+        create
+            .args([
+                "--no-config",
+                "--no-cache",
+                "venv",
+                "--no-python-downloads",
+                "--python",
+                python(),
+            ])
+            .arg(&root);
+        run(
+            &mut create,
+            "componentize-py builder setup (requires uv without a bundled builder)",
+        )?;
         #[cfg(windows)]
         let python_exe = root.join("Scripts/python.exe");
         #[cfg(not(windows))]
         let python_exe = root.join("bin/python");
-        let mut install = Command::new(python_exe);
+        let mut install = Command::new("uv");
         clean_bootstrap_env(&mut install);
-        install.args([
-            "-m",
-            "pip",
-            "--isolated",
-            "--disable-pip-version-check",
-            "--no-input",
-            "install",
-            "--only-binary=:all:",
-            "--index-url",
-            "https://pypi.org/simple",
-            &format!("componentize-py=={COMPONENTIZE_PY_VERSION}"),
-        ]);
+        install
+            .args(["--no-config", "--no-cache", "pip", "install", "--python"])
+            .arg(python_exe)
+            .args([
+                "--only-binary=:all:",
+                "--index-url",
+                "https://pypi.org/simple",
+                &format!("componentize-py=={COMPONENTIZE_PY_VERSION}"),
+            ]);
         run(&mut install, "pinned componentize-py builder installation")?;
     }
     ensure!(
@@ -371,11 +380,40 @@ fn builder() -> Result<(PathBuf, PathBuf)> {
     Ok((exe, root))
 }
 
-fn run(command: &mut Command, label: &str) -> Result<()> {
-    let timeout = std::env::var("SAT_PYTHON_BUILD_TIMEOUT_SECS")
+// Keep synchronous Wasmtime work on the calling thread. Dropping the sender
+// wakes the timer immediately, including when a step fails or unwinds.
+fn progress<T>(label: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    let started = Instant::now();
+    eprintln!("{label}...");
+    let result = thread::scope(|scope| {
+        let (stop, timer) = mpsc::channel::<()>();
+        scope.spawn(move || {
+            while let Err(RecvTimeoutError::Timeout) = timer.recv_timeout(Duration::from_secs(15)) {
+                eprintln!("{label}... {}s elapsed", started.elapsed().as_secs());
+            }
+        });
+        let result = work();
+        drop(stop);
+        result
+    });
+    eprintln!(
+        "{} in {:.1}s",
+        if result.is_ok() { "Done" } else { "Failed" },
+        started.elapsed().as_secs_f64()
+    );
+    result
+}
+
+fn timeout_secs() -> u64 {
+    std::env::var("SAT_PYTHON_BUILD_TIMEOUT_SECS")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(600);
+        .unwrap_or(600)
+}
+
+fn run(command: &mut Command, label: &str) -> Result<()> {
+    let timeout = timeout_secs();
     let mut child = command
         .stdin(Stdio::null())
         .spawn()
@@ -459,21 +497,6 @@ fn has_lazy_python(site: &Path) -> Result<bool> {
     Ok(false)
 }
 
-fn wheel_fingerprint(dir: &Path) -> Result<String> {
-    let mut entries = fs::read_dir(dir)?.collect::<std::result::Result<Vec<_>, _>>()?;
-    entries.sort_by_key(|entry| entry.file_name());
-    let mut hash = Sha256::new();
-    for entry in entries {
-        ensure!(
-            entry.path().is_file(),
-            "unexpected directory in wheel download output"
-        );
-        hash.update(entry.file_name().to_string_lossy().as_bytes());
-        hash.update(Sha256::digest(fs::read(entry.path())?));
-    }
-    Ok(format!("{:x}", hash.finalize()))
-}
-
 fn cache_key(
     requirements: &[String],
     registry_name: &str,
@@ -486,7 +509,7 @@ fn cache_key(
     let mut normalized = requirements.to_vec();
     normalized.sort();
     let mut hash = Sha256::new();
-    hash.update(b"sat-python-venv-v7;python=3.14;");
+    hash.update(b"sat-python-venv-v8;python=3.14;");
     hash.update(builder_digest);
     hash.update(name.as_bytes());
     hash.update(registry_name.as_bytes());
@@ -502,7 +525,7 @@ fn cache_key(
         hash.update(Sha256::digest(contents));
     }
     hash.update(include_bytes!("python_package_resources.py"));
-    hash.update(include_bytes!("local_wheels.py"));
+    hash.update(include_bytes!("python_venv/wheels.rs"));
     hash.update(include_bytes!("extension_scope.rs"));
     hash.update(include_bytes!(concat!(
         env!("OUT_DIR"),
@@ -520,7 +543,11 @@ type ImportErrors = std::collections::BTreeMap<String, String>;
 
 // Keep diagnostics with the exact cached component. The guest can replace
 // paths inside /0, so only read the original descriptor held by the host.
-fn save_import_warnings(bytes: &mut Vec<u8>, report: fs::File, owners: &Path) -> Result<()> {
+fn save_import_warnings(
+    bytes: &mut Vec<u8>,
+    report: fs::File,
+    owners: &ImportErrors,
+) -> Result<()> {
     use std::io::Read;
     use wasm_encoder::Encode;
 
@@ -534,7 +561,6 @@ fn save_import_warnings(bytes: &mut Vec<u8>, report: fs::File, owners: &Path) ->
         if errors.is_empty() {
             return Ok(());
         }
-        let owners: ImportErrors = serde_json::from_slice(&fs::read(owners)?)?;
         for (module, reason) in errors {
             let label = match owners.get(&module) {
                 Some(dist) => format!("{module} ({dist})"),
@@ -618,7 +644,7 @@ pub fn build(
     for requirement in requirements {
         ensure!(
             !requirement.starts_with('-'),
-            "requirements must be package specifiers, not pip options"
+            "requirements must be package specifiers, not command options"
         );
         ensure!(
             !requirement.contains("://") && !requirement.contains(" @ "),
@@ -648,6 +674,7 @@ pub fn build(
             index_url: None,
             index_url_env: None,
             extra_index_urls: vec![],
+            pure_fallback: false,
         },
         (Some(id), local, _) => registry(id, local)?,
         (None, true, _) => registry("pypi", true)?,
@@ -659,64 +686,33 @@ pub fn build(
     let (componentizer, pyver) = if embedded.is_some() {
         (root.0.join("componentize-py"), "python3.14".into())
     } else {
-        let (exe, builder_root) = builder()?;
+        let (exe, builder_root) = progress("Preparing componentize-py", builder)?;
         let info = builder_metadata(&builder_root)
             .context("Python environment builds require the pinned componentize-py builder")?;
         (exe, builder_python_version(&builder_root, &info)?)
     };
-    let wheels = root.0.join("wheels");
     let venv = root.0.join("venv");
     let site = venv.join("lib").join(pyver).join("site-packages");
     let work = root.0.join("work");
-    fs::create_dir_all(&wheels)?;
     fs::create_dir_all(&site)?;
     fs::create_dir_all(&work)?;
 
     let mut normalized_requirements = requirements.to_vec();
     normalized_requirements.sort();
-    let mut download = Command::new(python());
-    if let Some(folder) = &packages {
-        download.args(["-I", "-c", include_str!("local_wheels.py")]);
-        if wheels_dir.is_some() {
-            download.arg("--wheels-dir");
-        }
-        download
-            .arg(folder)
-            .arg(&wheels)
-            .arg(root.0.join("sources.zip"))
-            .args(requirements)
-            .env(
-                "SAT_WHEEL_INDEX",
-                registry.index_url.as_deref().unwrap_or_default(),
+    let bundle = if standalone {
+        wheels::Bundle::default()
+    } else {
+        progress("Resolving and staging Python packages", || {
+            resolve::stage(
+                &registry,
+                packages.as_deref(),
+                wheels_dir.is_some(),
+                &normalized_requirements,
+                &root.0,
+                &site,
             )
-            .env("SAT_WHEEL_EXTRA", registry.extra_index_urls.join("\n"));
-        run(&mut download, "local Python package resolution")?;
-        // The wheel fingerprint already covers the resolved files. The same
-        // wheels can require different strict imports depending on the roots.
-        normalized_requirements = vec![fs::read_to_string(root.0.join("sources.json"))?];
-    } else if !standalone {
-        download
-            .args([
-                "-I",
-                "-m",
-                "pip",
-                "--isolated",
-                "download",
-                "--only-binary=:all:",
-            ])
-            .args(PIP_TARGET)
-            .arg("--dest")
-            .arg(&wheels)
-            .arg("--index-url")
-            .arg(registry.index_url.as_deref().unwrap());
-        for url in registry.extra_index_urls {
-            download.arg("--extra-index-url").arg(url);
-        }
-        download.args(&normalized_requirements);
-        run(&mut download, "wheel-only Python dependency download")?;
-    }
-
-    let wheels_hash = wheel_fingerprint(&wheels)?;
+        })?
+    };
     let builder_digest = match embedded {
         Some(bytes) => Sha256::digest(bytes),
         None => Sha256::digest(
@@ -728,9 +724,8 @@ pub fn build(
     fs::create_dir_all(&cache)?;
     // Validate before the cache lookup. A lenient build must never satisfy
     // a later strict request for the same wheels, or vice versa.
-    let mut required = std::collections::BTreeSet::<String>::new();
+    let mut required = bundle.required;
     if !standalone {
-        required = serde_json::from_slice(&fs::read(root.0.join("sources.json"))?)?;
         for name in defer_import
             .iter()
             .collect::<std::collections::BTreeSet<_>>()
@@ -746,7 +741,7 @@ pub fn build(
         &normalized_requirements,
         registry_name.unwrap_or("default"),
         registry.index_url.as_deref().unwrap_or("local-wheels"),
-        &wheels_hash,
+        &bundle.fingerprint,
         name,
         packages.is_some(),
         &builder_digest,
@@ -756,61 +751,26 @@ pub fn build(
         "name = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"{DESCRIPTION}\"\nentrypoint = \"run\"\nexactly_one_of = [\"code\", \"script\", \"module\"]\n\n[[arguments]]\nname = \"script\"\nhelp = \"Python file to execute (requires a read grant).\"\n\n[options.code]\nshort = \"c\"\nhelp = \"Python code to execute.\"\n\n[options.module]\nshort = \"m\"\nhelp = \"Run a Python module and pass it the remaining arguments.\"\ntake_remaining = true\n"
     ))?;
     let compilation_cache = crate::config::home()?.join(".cache");
-    if let Ok(bytes) = fs::read(&cached)
-        && crate::runtime::LoadedTool::load_with_cache(
-            &bytes,
-            metadata.clone(),
-            Some(&compilation_cache),
-        )
-        .is_ok()
-    {
-        return Ok((bytes, metadata));
-    }
-
-    if !standalone && packages.is_none() {
-        let mut bundle = Command::new(python());
-        bundle
-            .args(["-I", "-c", include_str!("local_wheels.py"), "--registry"])
-            .arg(&wheels)
-            .arg(root.0.join("sources.zip"))
-            .args(requirements);
-        run(&mut bundle, "validate and bundle registry wheels")?;
+    if let Ok(bytes) = fs::read(&cached) {
+        let cached_tool = progress("Loading cached Python environment in Wasmtime", || {
+            crate::runtime::LoadedTool::load_with_cache(
+                &bytes,
+                metadata.clone(),
+                Some(&compilation_cache),
+            )
+        });
+        if cached_tool.is_ok() {
+            return Ok((bytes, metadata));
+        }
+        eprintln!("Cached environment could not be loaded, rebuilding");
     }
 
     let modules = if standalone {
         None
     } else {
-        let mut install = Command::new(python());
-        install
-            .args([
-                "-I",
-                "-m",
-                "pip",
-                "--isolated",
-                "install",
-                "--no-index",
-                "--only-binary=:all:",
-                "--no-compile",
-                "--no-deps",
-                "--target",
-            ])
-            .arg(&site)
-            .args(PIP_TARGET);
-        if packages.is_some() {
-            // Only local catalogs can contain the SDK 27 NumPy port or legacy artifacts.
-            install.args([
-                "--platform",
-                "wasip2_sdk27_wasm32",
-                "--platform",
-                "wasm32_wasi",
-            ]);
-        }
-        // Both resolvers already selected dependencies. Install only the validated files.
-        for entry in fs::read_dir(&wheels)? {
-            install.arg(entry?.path());
-        }
-        run(&mut install, "Python wheel installation")?;
-        crate::extension_scope::isolate(&site)?;
+        progress("Preparing native extensions", || {
+            crate::extension_scope::isolate(&site)
+        })?;
         let modules = import_names(&site)?;
         ensure!(
             !modules.is_empty() || has_lazy_python(&site)?,
@@ -826,15 +786,42 @@ pub fn build(
         Some((direct, dependencies))
     };
 
-    // Keep host Python isolated from wheel .pth hooks, modules, and native
-    // libraries. Only the guest builder receives the site as its virtualenv.
-    let template = root.0.join("template");
-    for (name, bytes) in PYTHON_INPUTS {
-        let file = template.join(name);
+    // Only the componentizer sees the staged packages. All wheel-derived
+    // names in the guest bootstrap are encoded as string literals.
+    let mut native = false;
+    for &(name, bytes) in PYTHON_INPUTS {
+        let file = if let Some(extension) = name.strip_prefix("target/native/") {
+            native = true;
+            if extension.ends_with(".so") && site.join(extension).is_file() {
+                continue;
+            }
+            work.join(extension)
+        } else if name.starts_with("wit/") {
+            root.0.join(name)
+        } else if matches!(
+            name,
+            "app.py" | "sat_http.py" | "sat_posix.py" | "native_app.py"
+        ) {
+            work.join(name)
+        } else {
+            continue;
+        };
         fs::create_dir_all(file.parent().unwrap())?;
         fs::write(file, bytes)?;
     }
-    fs::write(template.join("modules.json"), serde_json::to_vec(&modules)?)?;
+    if let Some((direct, dependencies)) = modules {
+        use std::io::Write;
+        let mut app = fs::OpenOptions::new()
+            .append(true)
+            .open(work.join("app.py"))?;
+        writeln!(
+            app,
+            "\nimport sat_package_resources\nsat_package_resources.preload({}, {}, {})",
+            serde_json::to_string(&direct)?,
+            serde_json::to_string(&dependencies)?,
+            serde_json::to_string(&bundle.linked)?
+        )?;
+    }
     let report = if standalone {
         None
     } else {
@@ -852,26 +839,46 @@ pub fn build(
         }
     }
     let raw = root.0.join("python.raw.wasm");
-    let mut command = Command::new(python());
+    let mut command = Command::new(componentizer.canonicalize()?);
     clean_bootstrap_env(&mut command);
     command
         .current_dir(&work)
-        .arg("-I")
-        .arg(template.join("build.py"))
-        .arg("--componentize")
-        .arg(componentizer.canonicalize()?)
-        .arg(&venv)
-        .arg(&site)
+        .env("VIRTUAL_ENV", &venv)
+        .arg("-d")
+        .arg(root.0.join("wit"))
+        .args([
+            "-w",
+            "python-tool",
+            "componentize",
+            "-p",
+            ".",
+            if native { "native_app" } else { "app" },
+            "-o",
+        ])
         .arg(&raw);
-    run(&mut command, "WASI Python componentization")?;
+    progress("Building WASI Python component", || {
+        run(&mut command, "WASI Python componentization")
+    })?;
+    eprintln!("Bundling Python sources and standard library...");
     let mut bytes = fs::read(raw)?;
     crate::package_fs::append_stdlib(&mut bytes, stdlib)?;
     if let Some(report) = report {
-        save_import_warnings(&mut bytes, report, &root.0.join("owners.json"))?;
+        save_import_warnings(&mut bytes, report, &bundle.owners)?;
         crate::package_fs::append(&mut bytes, &fs::read(root.0.join("sources.zip"))?)?;
     }
-    crate::runtime::LoadedTool::load_with_cache(&bytes, metadata.clone(), Some(&compilation_cache))
-        .context("generated Python component failed SAT validation")?;
+    let label = format!(
+        "Compiling and validating {:.1} MiB in Wasmtime",
+        bytes.len() as f64 / 1048576.0
+    );
+    progress(&label, || {
+        crate::runtime::LoadedTool::load_with_cache(
+            &bytes,
+            metadata.clone(),
+            Some(&compilation_cache),
+        )
+        .context("generated Python component failed SAT validation")
+    })?;
+    eprintln!("Caching Python environment...");
     let mut output = tempfile::NamedTempFile::new_in(&cache)?;
     std::io::Write::write_all(&mut output, &bytes)?;
     output.persist(cached)?;
@@ -954,8 +961,7 @@ mod tests {
     fn cached_import_warnings_are_single_line_and_use_the_original_file() -> Result<()> {
         let home = tempfile::tempdir()?;
         let path = home.path().join("report");
-        let owners = home.path().join("owners");
-        fs::write(&owners, r#"{"gui":"helper==1.0"}"#)?;
+        let owners = ImportErrors::from([("gui".to_owned(), "helper==1.0".to_owned())]);
         fs::write(&path, r#"{"gui":"ModuleNotFoundError: 'tk'\n\u001b[31m"}"#)?;
         let report = fs::File::open(&path)?;
         fs::rename(&path, home.path().join("old"))?;
@@ -1010,10 +1016,15 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let index = || default_registry(home.path()).map(|r| r.index_url.unwrap());
         assert_eq!(index().unwrap(), DEFAULT_INDEX);
+        assert!(default_registry(home.path()).unwrap().pure_fallback);
         let path = home.path().join("sat.toml");
         fs::write(&path, "[python]\nindex_url = 'https://example.org/simple/'").unwrap();
         assert_eq!(index().unwrap(), "https://example.org/simple/");
+        assert!(!default_registry(home.path()).unwrap().pure_fallback);
         fs::write(&path, "[python]\nindex_url = 'http://example.org/'").unwrap();
         assert!(index().is_err());
     }
 }
+
+#[cfg(test)]
+mod wheel_tests;

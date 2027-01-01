@@ -613,6 +613,45 @@ pub async fn register_checked(
     Ok(())
 }
 
+fn destination_exists(destination: &Path) -> Result<bool> {
+    let existed = match fs::symlink_metadata(destination) {
+        Ok(info) => {
+            ensure!(info.is_dir(), "refusing to replace a non-directory tool");
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    Ok(existed)
+}
+
+/// Fail before resolving or compiling. Publication repeats the check because
+/// the registry may change while the environment builds.
+pub fn check_environment_install(home: &Path, cwd: &Path, name: &str, replace: bool) -> Result<()> {
+    ensure!(valid_install_name(name), "invalid installation name");
+    let tools = home.join("tools");
+    match fs::symlink_metadata(&tools) {
+        Ok(info) => ensure!(info.is_dir(), "expected a real tools directory"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    let destination = tools.join(name);
+    if destination_exists(&destination)? && !replace {
+        anyhow::bail!(
+            "tool '{name}' already exists. Use --replace to overwrite it or choose another --name"
+        );
+    }
+    check_generated_aliases(home, cwd, name)
+}
+
+fn check_generated_aliases(home: &Path, cwd: &Path, name: &str) -> Result<()> {
+    let mut installed = registered_tool_names(home)?;
+    if !installed.iter().any(|tool| tool == name) {
+        installed.push(name.to_owned());
+    }
+    Configuration::effective(home, cwd)?.check_aliases(&installed)
+}
+
 /// Register a locally built and validated environment without granting permissions.
 pub fn register_generated(
     bytes: &[u8],
@@ -632,11 +671,7 @@ pub fn register_generated(
     fs::write(source.path().join("tool.wasm"), bytes)?;
     fs::write(source.path().join("tool.toml"), manifest)?;
     fs::write(source.path().join("defaults.toml"), "")?;
-    let mut installed = registered_tool_names(home)?;
-    if !installed.contains(&metadata.name) {
-        installed.push(metadata.name.clone());
-    }
-    Configuration::effective(home, cwd)?.check_aliases(&installed)?;
+    check_generated_aliases(home, cwd, &metadata.name)?;
     let destination = home.join("tools").join(&metadata.name);
     publish_tool(source.path(), &destination, &id, replace, || Ok(()))
 }
@@ -668,14 +703,7 @@ fn publish_tool(
         }
     }
     let backup = stage.path().join("old");
-    let existed = match fs::symlink_metadata(destination) {
-        Ok(info) => {
-            ensure!(info.is_dir(), "refusing to replace a non-directory tool");
-            true
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(e.into()),
-    };
+    let existed = destination_exists(destination)?;
     ensure!(!existed || replace, "tool already exists");
     if existed {
         fs::rename(destination, &backup)?;
@@ -1003,6 +1031,22 @@ mod installation_tests {
         verify_archive(&path, expected)?;
         fs::write(&path, "other")?;
         assert!(verify_archive(&path, expected).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn environment_preflight_checks_destination_before_building() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let check = |replace| check_environment_install(home.path(), home.path(), "py3", replace);
+        check(false)?;
+        let tools = home.path().join("tools");
+        assert!(!tools.exists());
+        fs::create_dir_all(tools.join("py3"))?;
+        let error = check(false).unwrap_err().to_string();
+        assert!(error.contains("py3") && error.contains("--replace"));
+        check(true)?;
+        fs::write(tools.join("occupied"), "keep")?;
+        assert!(check_environment_install(home.path(), home.path(), "occupied", true).is_err());
         Ok(())
     }
 

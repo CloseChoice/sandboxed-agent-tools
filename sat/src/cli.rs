@@ -88,7 +88,7 @@ pub enum PythonVenvAction {
         defer_import: Vec<String>,
         #[arg(long)]
         name: String,
-        /// Explicit named index from python-registries.toml. Defaults to wasiwheels.org or sat.toml.
+        /// Named index from python-registries.toml. Defaults to sat.toml or wasiwheels.org with a pure-Python PyPI fallback.
         #[arg(long)]
         registry: Option<String>,
         /// Resolve exact pins and dependencies only from local .whl files.

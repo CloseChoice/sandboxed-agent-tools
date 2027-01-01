@@ -96,7 +96,7 @@ pub(crate) fn wheel_archive(component: &[u8]) -> Result<Option<ZipArchive<Cursor
     Ok(Some(checked_archive(Cursor::new(raw))?))
 }
 
-fn checked_archive<R: Read + std::io::Seek>(reader: R) -> Result<ZipArchive<R>> {
+pub(crate) fn checked_archive<R: Read + std::io::Seek>(reader: R) -> Result<ZipArchive<R>> {
     let mut archive = ZipArchive::new(reader)?;
     ensure!(
         archive.len() <= 65536

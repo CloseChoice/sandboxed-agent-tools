@@ -49,7 +49,6 @@ fn python_inputs(out: &Path) {
     let mut files = vec![
         profile,
         root.join("app.py"),
-        root.join("build.py"),
         root.join("native_app.py"),
         root.join("sat_http.py"),
         root.join("sat_posix.py"),

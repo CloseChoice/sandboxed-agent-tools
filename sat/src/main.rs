@@ -93,6 +93,8 @@ async fn run() -> Result<()> {
                     replace,
                 },
         } => {
+            registry::check_environment_install(&home, &cwd, &name, replace)?;
+            let started = std::time::Instant::now();
             let (bytes, metadata) = python_venv::build(
                 &requirements,
                 &name,
@@ -101,7 +103,12 @@ async fn run() -> Result<()> {
                 wheels_dir.as_deref(),
                 &defer_import,
             )?;
+            eprintln!("Registering {}...", metadata.name);
             registry::register_generated(&bytes, &metadata, replace, &home, &cwd)?;
+            eprintln!(
+                "Installation completed in {:.1}s",
+                started.elapsed().as_secs_f64()
+            );
             println!("Installed {} {}", metadata.name, metadata.version);
             python_venv::warn_deferred_imports(&bytes);
         }
